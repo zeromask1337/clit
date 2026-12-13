@@ -116,6 +116,18 @@ var sections = []section{
 	{"Secret chats", "read", []command{
 		{"secret requests", "", "", "limit", "List incoming request metadata observed by this running daemon"},
 	}},
+	{"Channel information", "read", []command{
+		{"channel inspect", "CHAT", "", "", "Show channel or supergroup details and available counts"},
+		{"channel stats", "CHAT", "", "", "Get channel or supergroup statistics for the reporting period"},
+	}},
+	{"Channels and supergroups", "write", []command{
+		{"channel create", "", "title", "channel-about", "Create a private broadcast channel"},
+		{"supergroup create", "", "title", "channel-about", "Create a private supergroup"},
+		{"channel title", "CHAT", "title", "", "Change the title of a channel or supergroup"},
+		{"channel about", "CHAT", "", "channel-about remove confirm", "Set a description with --channel-about or clear it with --remove --confirm"},
+		{"channel username", "CHAT", "", "channel-username remove confirm", "Set a public username with --channel-username or clear it with --remove, requires --confirm to execute"},
+		{"channel signatures", "CHAT", "channel-signatures", "confirm", "Set broadcast post signatures, requires --confirm to execute"},
+	}},
 }
 
 // Select the longest command path from the same catalog used for help.

@@ -57,6 +57,8 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 		res.Action = r.action()
 		if r.isPlatform() {
 			err = res.platform(ctx, api, events, r, step)
+		} else if r.isChannelCommand() {
+			err = res.runChannel(ctx, api, r, step)
 		} else {
 			err = res.chat(ctx, api, events, r, step)
 		}

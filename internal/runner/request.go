@@ -43,6 +43,8 @@ type Request struct {
 	Emoji                                      string
 	File, Output                               string
 	Silent, NoPreview, Remove, Confirm, Revoke bool
+
+	ChannelsOptions
 }
 
 var (
@@ -164,6 +166,12 @@ func (r *Request) Normalize() error {
 	}
 	if r.PlatformOptions != (PlatformOptions{}) {
 		return errors.New("unexpected platform options")
+	}
+	if r.isChannelCommand() {
+		return r.normalizeChannel()
+	}
+	if r.ChannelsOptions != (ChannelsOptions{}) {
+		return errors.New("unexpected channel options")
 	}
 	switch r.Op {
 	case "check", "join":

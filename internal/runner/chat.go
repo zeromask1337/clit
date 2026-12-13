@@ -26,6 +26,9 @@ func (r Request) previewDetails() string {
 	if r.isPlatform() {
 		return r.platformPreview()
 	}
+	if r.isChannelCommand() {
+		return r.channelPreviewDetails()
+	}
 	var details strings.Builder
 	if r.File != "" {
 		details.WriteString(" with file")
