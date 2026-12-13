@@ -74,6 +74,30 @@ var sections = []section{
 		{"test send", "BOT", "text", "group topic expect no-wait", "Send and check a bot reply"},
 		{"test press", "BOT", "message button", "group topic expect no-wait", "Press a callback and check the response"},
 	}},
+	{"Group membership", "read", []command{
+		{"group member", "CHAT", "user", "", "Inspect one user's membership, role and permissions, including --user me"},
+		{"group members", "CHAT", "", "group-filter query offset limit", "List group members, admins, bots, bans or restrictions"},
+	}},
+	{"Group moderation", "write", []command{
+		{"group remove", "CHAT", "user", "confirm", "Remove a basic group member without deleting history, requires --confirm"},
+		{"group ban", "CHAT", "user", "until confirm", "Ban a user from a supergroup, requires --confirm"},
+		{"group unban", "CHAT", "user", "confirm", "Lift a supergroup ban without adding the user, requires --confirm"},
+		{"group restrict", "CHAT", "user rights", "until confirm", groupRestrictHelp},
+		{"group unrestrict", "CHAT", "user", "confirm", "Clear individual restrictions on a supergroup member, requires --confirm"},
+		{"group admin grant", "CHAT", "user rights", "confirm", groupAdminGrantHelp},
+		{"group admin revoke", "CHAT", "user", "confirm", "Remove admin rights from one user, requires --confirm"},
+	}},
+	{"Invitations and join requests", "read", []command{
+		{"invite list", "CHAT", "", "invite-revoked cursor limit", "List your exported links, including private URLs"},
+		{"invite requests", "CHAT", "", "invite-link query cursor limit", "List pending requests, optionally by link or search text"},
+	}},
+	{"Manage invitations", "write", []command{
+		{"invite create", "CHAT", "", "title until invite-limit invite-approval confirm", "Create a new private link, requires --confirm"},
+		{"invite edit", "CHAT", "invite-link", "title until invite-limit invite-approval confirm", "Update the specified link settings, requires --confirm"},
+		{"invite revoke", "CHAT", "invite-link", "confirm", "Revoke a link, Telegram may replace a permanent link, requires --confirm"},
+		{"invite approve", "CHAT", "user", "confirm", "Approve one pending join request, requires --confirm"},
+		{"invite decline", "CHAT", "user", "confirm", "Dismiss one pending join request, requires --confirm"},
+	}},
 }
 
 // Select the longest command path from the same catalog used for help.

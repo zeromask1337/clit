@@ -29,7 +29,11 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 		if r.Op == "startgroup" && r.Payload == "" {
 			res.Preview = "add " + r.Target + " to " + r.Group + " + verify"
 		}
-		res.Preview += r.previewDetails()
+		if r.groupsCommand() {
+			res.Preview += r.groupsPreview()
+		} else {
+			res.Preview += r.previewDetails()
+		}
 		res.finish(start, nil)
 		return
 	}
@@ -55,7 +59,11 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 		err = res.test(ctx, api, events, r, step)
 	default:
 		res.Action = r.action()
-		err = res.chat(ctx, api, events, r, step)
+		if r.groupsCommand() {
+			err = res.groups(ctx, api, r, step)
+		} else {
+			err = res.chat(ctx, api, events, r, step)
+		}
 	}
 	res.finish(start, err)
 	return

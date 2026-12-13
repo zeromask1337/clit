@@ -53,8 +53,8 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.StringVar(&r.Output, "output", "", "New local file path, never overwritten")
 	f.StringVar(&r.To, "to", "", "Destination chat for a forward")
 	f.StringVar(&r.From, "from", "", "Only messages from this sender")
-	f.StringVar(&r.User, "user", "", "User or bot to invite")
-	f.StringVar(&r.Title, "title", "", "Name of the new group")
+	f.StringVar(&r.User, "user", "", "User or bot username or ID")
+	f.StringVar(&r.Title, "title", "", "Group name or private invite label")
 	f.StringVar(&r.Query, "query", "", "Search text or name")
 	f.StringVar(&r.Cursor, "cursor", "", "Resume from next_cursor on the previous page")
 	f.BoolVar(&r.Unread, "unread", false, "Only dialogs with unread messages or an unread mark")
@@ -67,7 +67,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.BoolVar(&r.Remove, "remove", false, "Clear your reactions")
 	f.BoolVar(&r.Silent, "silent", false, "Request silent delivery")
 	f.BoolVar(&r.NoPreview, "no-preview", false, "Suppress link previews")
-	f.BoolVar(&r.Confirm, "confirm", false, "Confirm deletion or leaving a chat")
+	f.BoolVar(&r.Confirm, "confirm", false, "Confirm a destructive or privileged action")
 	f.BoolVar(&r.Revoke, "revoke", false, "Delete for everyone, required in supergroups and channels")
 	f.StringVar(&r.Button, "button", "", "Exact callback label")
 	f.StringVar(&r.Payload, "payload", "", "Bot start payload")
@@ -80,6 +80,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.BoolVar(&r.DryRun, "dry-run", false, "Validate and preview offline without a session")
 	f.DurationVar(&r.Timeout, "timeout", 10*time.Second, "Operation timeout (default 10s, maximum 5m)")
 	f.IntVar(&r.Limit, "limit", 10, "Maximum results (1–100, default 10)")
+	groupFlags(f, r)
 	h := f.BoolP("help", "h", false, "")
 	version := f.Bool("version", false, "")
 	normalized, err := normalizeArgs(f, args)
@@ -140,6 +141,8 @@ func parseInput(args []string, in io.Reader) (options, error) {
 			bad = fmt.Errorf("--%s cannot be empty", v.Name)
 		case oneOf(v.Name, "message reply-to before after topic") && v.Value.String() == "0":
 			bad = fmt.Errorf("--%s requires a positive ID", v.Name)
+		case oneOf(v.Name, "until invite-limit") && v.Value.String() == "0":
+			bad = fmt.Errorf("--%s must be positive", v.Name)
 		}
 	})
 	if bad != nil {

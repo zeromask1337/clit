@@ -17,6 +17,7 @@ import (
 // Request is shared by the CLI and the local daemon. Only validated requests
 // can reach a Telegram client.
 type Request struct {
+	GroupsOptions
 	Op      string
 	Target  string
 	Group   string
@@ -146,6 +147,12 @@ func (r *Request) Normalize() error {
 	}
 	if len(r.Query) > 4096 || len(r.Expect) > 16384 || len(r.Button) > 4096 {
 		return errors.New("query, expectation or button too long")
+	}
+	if r.groupsCommand() {
+		return r.validateGroups()
+	}
+	if r.GroupsOptions != (GroupsOptions{}) {
+		return errors.New("unexpected group or invite options")
 	}
 	switch r.Op {
 	case "check", "join":

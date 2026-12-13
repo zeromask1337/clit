@@ -52,7 +52,15 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"group create": "--title secret --user @Alice", "invite join": "t.me/+secret",
 		"invite check": "t.me/+secret", "test start": "@ExampleBot --payload secret",
 		"test startgroup": "@ExampleBot --group=-50", "test send": "@ExampleBot --text secret",
-		"test press": "@ExampleBot --message 3 --button secret",
+		"test press":   "@ExampleBot --message 3 --button secret",
+		"group member": "-50 --user @Alice", "group members": "@Forum --group-filter admins --offset 2",
+		"group remove": "-50 --user @Alice", "group ban": "@Forum --user @Alice",
+		"group unban": "@Forum --user 42", "group restrict": "@Forum --user @Alice --rights send_media,send_polls",
+		"group unrestrict": "@Forum --user 42", "group admin grant": "@Forum --user @Alice --rights pin_messages",
+		"group admin revoke": "@Forum --user @Alice", "invite list": "@Forum --invite-revoked",
+		"invite create": "@Forum --title secret --invite-limit 5", "invite edit": "@Forum --invite-link t.me/+secret --invite-approval on",
+		"invite revoke": "-50 --invite-link https://t.me/+secret", "invite requests": "@Forum --invite-link t.me/+secret",
+		"invite approve": "@Forum --user 42", "invite decline": "@Forum --user @Alice",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {

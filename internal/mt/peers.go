@@ -190,7 +190,7 @@ func (c *Client) Invite(ctx context.Context, hash string, join bool) (runner.Inv
 	var result runner.Invite
 	preview, err := c.api.MessagesCheckChatInvite(ctx, hash)
 	if err != nil {
-		return result, err
+		return result, groupRPCError(err)
 	}
 	switch v := preview.(type) {
 	case *tg.ChatInviteAlready:
@@ -219,6 +219,9 @@ func (c *Client) Invite(ctx context.Context, hash string, join bool) (runner.Inv
 		return result, nil
 	}
 	reply, err := c.api.MessagesImportChatInvite(ctx, hash)
+	if err != nil && !tg.IsInviteRequestSent(err) {
+		return result, groupRPCError(err)
+	}
 	status, err := c.joinResult(ctx, reply, err)
 	if status != "" {
 		result.Status = status
