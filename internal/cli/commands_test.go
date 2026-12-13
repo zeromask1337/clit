@@ -53,7 +53,14 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"group create": "--title secret --user @Alice", "invite join": "t.me/+secret",
 		"invite check": "t.me/+secret", "test start": "@ExampleBot --payload secret",
 		"test startgroup": "@ExampleBot --group=-50", "test send": "@ExampleBot --text secret",
-		"test press": "@ExampleBot --message 3 --button secret",
+		"test press":   "@ExampleBot --message 3 --button secret",
+		"forum enable": "@Forum", "forum disable": "@Forum",
+		"topic create": "-1000000000042 --title secret --topic-color 6FB9F0",
+		"topic edit":   "@Forum --topic 8 --title secret --topic-icon 0",
+		"topic close":  "@Forum --topic 8", "topic reopen": "@Forum --topic 8",
+		"topic pin": "@Forum --topic 8", "topic unpin": "@Forum --topic 8",
+		"topic hide": "@Forum --topic 1", "topic unhide": "@Forum --topic 1",
+		"topic delete": "@Forum --topic 8",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {

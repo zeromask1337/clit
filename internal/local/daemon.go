@@ -85,7 +85,9 @@ func (s *server) handle(parent context.Context, conn net.Conn, stop context.Canc
 	defer cancel()
 	conn.SetDeadline(time.Now().Add(r.Timeout + time.Second))
 	// A closed caller must not leave the daemon waiting or issuing more writes.
-	go func() { var b [1]byte; conn.Read(b[:]); cancel() }()
+	// Decode can leave the encoder's trailing newline on the socket. Wait
+	// for EOF or a read error before treating the caller as disconnected.
+	go func() { io.Copy(io.Discard, conn); cancel() }()
 	if r.Op == "watch" && !r.DryRun {
 		conn.SetReadDeadline(time.Time{})
 		send := func(frame runner.Result) error {

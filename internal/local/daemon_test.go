@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -257,5 +258,44 @@ func TestWaitDoesNotBlockSending(t *testing.T) {
 	resp := <-done
 	if resp.err != nil || !resp.result.OK || resp.result.Message == nil || resp.result.Message.ID != 10 {
 		t.Fatal(resp)
+	}
+}
+
+func TestTrailingWhitespaceDoesNotCancelRequest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	api := mockAPI{entered: make(chan struct{}), canceled: make(chan struct{})}
+	s := server{api: api, events: new(runner.Events), busy: make(chan struct{}, 1)}
+	client, daemon := net.Pipe()
+	defer client.Close()
+	client.SetDeadline(time.Now().Add(2 * time.Second))
+	go s.handle(ctx, daemon, cancel)
+	request, err := json.Marshal(runner.Request{Op: wirePrefix + "dialogs", Limit: 9, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Write(request); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-api.entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// net.Pipe only completes a write after the peer has read all bytes.
+	// Force the JSON line terminator to arrive after the initial decode.
+	if _, err := client.Write([]byte("\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-api.canceled:
+		t.Fatal("canceled while the client was still connected")
+	default:
+	}
+	client.Close()
+	select {
+	case <-api.canceled:
+	case <-ctx.Done():
+		t.Fatal("disconnect did not cancel the operation")
 	}
 }

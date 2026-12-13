@@ -70,6 +70,9 @@ func (r Request) previewDetails() string {
 }
 
 func (res *Result) chat(ctx context.Context, api API, events *Events, r Request, step func(string)) error {
+	if r.isForum() {
+		return res.forum(ctx, api, r, step)
+	}
 	var err error
 	switch r.Op {
 	case "dialogs":
@@ -151,8 +154,6 @@ func (res *Result) chat(ctx context.Context, api API, events *Events, r Request,
 	switch r.Op {
 	case "members":
 		res.Peers, err = api.Members(ctx, peer, r.Query, r.Offset, r.Limit)
-	case "topics":
-		res.Topics, err = api.Topics(ctx, peer, r.Query, r.Limit)
 	case "search", "history":
 		res.Messages, err = api.Messages(ctx, peer, MessageQuery{Query: r.Query, From: from,
 			Before: r.Before, After: r.After, Topic: r.Topic, Limit: r.Limit})

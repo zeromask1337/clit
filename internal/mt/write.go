@@ -22,8 +22,8 @@ func replyTo(post runner.Post) *tg.InputReplyToMessage {
 }
 
 func (c *Client) Post(ctx context.Context, p runner.Peer, post runner.Post) (int, error) {
-	if post.ReplyTo == 0 {
-		if err := c.checkTopic(ctx, p, post.Topic); err != nil {
+	if post.ReplyTo == 0 && post.Topic != 0 {
+		if err := c.CheckTopic(ctx, p, post.Topic); err != nil {
 			return 0, err
 		}
 	}
@@ -66,7 +66,7 @@ func (c *Client) Forward(ctx context.Context, from, to runner.Peer, id, topic in
 		FromPeer: input(from), ToPeer: input(to), ID: []int{id}, RandomID: []int64{key}, Silent: silent,
 	}
 	if topic != 0 {
-		if err := c.checkTopic(ctx, to, topic); err != nil {
+		if err := c.CheckTopic(ctx, to, topic); err != nil {
 			return 0, err
 		}
 		req.SetTopMsgID(topic)
