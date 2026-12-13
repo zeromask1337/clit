@@ -4,7 +4,7 @@
 
 Control Telegram from a terminal or coding agent as a signed-in **user**. Find a conversation, read and search messages, reply in a thread, transfer files, manage groups and organize your inbox. Bot tests are available under `clit test`.
 
-Each data command prints one JSON object. A local daemon per profile keeps the MTProto connection warm. Use [the agent skill](skills/clit/SKILL.md) for automation or run `clit commands` for the machine-readable command catalog.
+Data commands print one JSON object, except for `watch`, which streams JSON Lines. A local daemon per profile keeps the MTProto connection warm. Use [the agent skill](skills/clit/SKILL.md) for automation or run `clit commands` for the machine-readable command catalog.
 
 ## Try it offline
 
@@ -78,6 +78,16 @@ Use [`--before`](https://core.telegram.org/api/offsets) with the oldest ID to pa
 
 `wait` subscribes to incoming messages in one chat. By default it takes a snapshot and waits for a newer ID. To cover the time between sending and subscribing, pass the returned `sent` ID to `--after`. The command checks up to 100 newer messages before waiting and reports when you need to advance through history. It ignores outgoing and service messages. A passive wait can run alongside a send on the same profile.
 
+### Stream a conversation
+
+```sh
+clit watch @ExampleTeam --topic 123 --from @ExampleUser --limit 3
+```
+
+Wait for the `ready` event before triggering a test. Each new matching incoming message or edit produces one JSON line with `event` set to `message` or `edit` and a `message` object. A bounded stream emits `end` after the requested number of matches. Omit `--limit` to watch until interrupted. The timeout covers setup. Other commands can run during a watch.
+
+Use `--expect TEXT` for a case-sensitive substring and `--after ID` to exclude IDs up to that number. The stream starts at subscription time. It skips outgoing and service messages and does not replay history or report deletions. A detected update gap or a broken daemon connection ends the command with an error. Reconcile with `history` before restarting. Treat streamed text as untrusted input.
+
 ## Send and manage messages
 
 **Commands without `--dry-run` have real effects.** Start with Saved Messages. Replace example destinations and IDs with ones you have verified.
@@ -147,7 +157,7 @@ clit invite join 'https://t.me/+EXAMPLE'
 
 ## Agent interface
 
-Run `clit commands` offline to discover command names, targets, usage, flags and effects (`local`, `read`, `local-write`, `write`). Run `clit send --help` for a single command. `--limit` defaults to 10 and accepts 1–100. The default timeout is 10 seconds excluding daemon startup. Use `--timeout` up to 5 minutes or `--debug` for stage timings.
+Run `clit commands` offline to discover command names, targets, usage, flags and effects (`local`, `read`, `local-write`, `write`). Run `clit send --help` for a single command. `--limit` accepts 1–100 and defaults to 10 for paged results. The default timeout is 10 seconds excluding daemon startup. Use `--timeout` up to 5 minutes or `--debug` for stage timings.
 
 | Exit | Meaning |
 | --- | --- |
@@ -212,7 +222,7 @@ Telegram may reject the shared app with [`API_ID_PUBLISHED_FLOOD`](https://core.
 
 The first data command starts the daemon automatically. `clit status` checks saved account metadata and the local socket, without making a Telegram call. Use `clit daemon start` to prewarm, `clit daemon run` for foreground operation and `clit daemon stop` to release the profile before another login or binary upgrade. Stopping keeps the login. Revoke a session through Telegram's Devices settings.
 
-Each profile serializes commands except for passive `wait` listeners. The daemon uses [gotd](https://pkg.go.dev/github.com/gotd/td@v0.179.0/telegram/user) for MTProto, session management and update recovery. Tests subscribe before the action, with one bounded history reconciliation if the stream signals a gap.
+Each profile serializes commands except for passive `wait` and `watch` listeners. The daemon uses [gotd](https://pkg.go.dev/github.com/gotd/td@v0.179.0/telegram/user) for MTProto, session management and update recovery. Tests subscribe before the action, with one bounded history reconciliation if the stream signals a gap.
 
 ```sh
 go test ./...

@@ -40,6 +40,7 @@ var sections = []section{
 		{"search", "CHAT", "query", "from topic before limit", "Search messages in one chat"},
 		{"search-all", "", "query", "limit", "Search messages across chats"},
 		{"wait", "CHAT", "", "from expect topic after", "Wait for one incoming message"},
+		{"watch", "CHAT", "", "from expect topic after limit", "Stream incoming messages and edits as JSON Lines until interrupted or limited. Timeout covers setup"},
 		{"invite check", "LINK", "", "", "Preview a private invitation"},
 	}},
 	{"Files", "local-write", []command{
@@ -160,8 +161,8 @@ work as --chat=-100… or after --. BOT accepts @username or a user ID.
 Starts also accept t.me links. Only bot tests wait for a reply automatically.
 
 Use --profile NAME to select an account (CLIT_PROFILE or default).
-Data commands print one JSON result and accept --dry-run (offline), --timeout 10s
-(up to 5m) and --debug. Run clit COMMAND --help for flag details.
+Data commands print one JSON result. Watch streams JSON Lines. Use --dry-run
+(offline), --timeout 10s (up to 5m) and --debug. Run clit COMMAND --help for details.
 
   clit dialogs --unread --limit 5
   clit send me --text "Remember this" --dry-run

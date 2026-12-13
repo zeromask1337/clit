@@ -40,6 +40,7 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"topics": "@Forum", "history": "-1000000000042 --before 9 --topic 2",
 		"get": "me --message 3", "search": "@Forum --query secret --from @Alice --topic 3",
 		"search-all": "--query secret", "wait": "@Forum --after 42 --expect secret --from @Alice",
+		"watch":    "@Forum --topic 1 --expect secret --from @Alice --limit 3",
 		"send":     "me --file /no/such/secret --text secret --silent",
 		"reply":    "--chat=-12 --message 5 --text secret --no-preview",
 		"download": "@Alice --message 3 --output ./secret",

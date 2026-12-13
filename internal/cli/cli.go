@@ -79,7 +79,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.BoolVar(&r.Debug, "debug", false, "Include stage timings")
 	f.BoolVar(&r.DryRun, "dry-run", false, "Validate and preview offline without a session")
 	f.DurationVar(&r.Timeout, "timeout", 10*time.Second, "Operation timeout (default 10s, maximum 5m)")
-	f.IntVar(&r.Limit, "limit", 10, "Maximum results (1–100, default 10)")
+	f.IntVar(&r.Limit, "limit", 10, "Maximum results (1–100, default 10, unlimited for watch)")
 	h := f.BoolP("help", "h", false, "")
 	version := f.Bool("version", false, "")
 	normalized, err := normalizeArgs(f, args)
@@ -164,6 +164,12 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	}
 	// Keep the original bot and invitation operations distinct on the socket.
 	switch name {
+	case "watch":
+		if !f.Changed("limit") {
+			r.Limit = 0
+		} else if r.Limit == 0 {
+			return opt, errors.New("--limit must be 1 through 100")
+		}
 	case "send":
 		r.Op = "message send"
 	case "join":
@@ -299,6 +305,15 @@ func Run(ctx context.Context, args []string, out io.Writer) int {
 			}
 		}
 	default:
+		if op == "watch" && !opt.request.DryRun {
+			err = p.Watch(ctx, opt.request, func(frame runner.Result) error {
+				return enc.Encode(frame)
+			})
+			if err != nil {
+				return fail(err, 1)
+			}
+			return 0
+		}
 		var result runner.Result
 		result, err = p.Call(ctx, opt.request)
 		if err == nil {

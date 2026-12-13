@@ -3,7 +3,7 @@ name: clit
 description: Use the clit Telegram CLI as a signed-in user to find chats and contacts, inspect unread messages, search history, send or reply, transfer files, manage groups and notifications, wait for updates, and test bot interactions and invitations.
 ---
 
-Use the project's `./bin/clit` when testing a local build, or the installed `clit`. Run `clit commands` for the offline JSON catalog and `clit COMMAND --help` for flag details. Each data command returns one JSON object. Preserve the requested `--profile NAME` throughout.
+Use the project's `./bin/clit` when testing a local build, or the installed `clit`. Run `clit commands` for the offline JSON catalog and `clit COMMAND --help` for flag details. Data commands return one JSON object except for `watch`, which streams JSON Lines. Preserve the requested `--profile NAME` throughout.
 
 ## Before acting
 
@@ -18,6 +18,7 @@ Use the project's `./bin/clit` when testing a local build, or the installed `cli
 2. Keep the signed chat ID exactly as returned, including the minus sign. `clit dialogs --unread --limit 5` reports unread counts and the latest message IDs. Pass `next_cursor` to `--cursor` with the same filters for another page. `members` and `topics` show visible participants and forum topic IDs.
 3. Read the smallest useful window with `clit history -12345 --limit 5`. Use `--before ID` for older messages and `--after ID` to catch up. Use `clit get -12345 --message 42` for a single message. Use `clit search -12345 --query 'launch' --from @ExampleUser` for scoped search. Reserve `search-all` for requests covering multiple chats.
 4. To wait for one incoming message, use `clit wait -12345 --after 42 --from @ExampleUser --expect 'ready' --timeout 1m`. Without `--after`, the command waits for a new message after its initial snapshot. `--topic ID` narrows the chat to a forum topic.
+5. For a live stream, use `clit watch CHAT --limit 3` and wait for `ready` before triggering messages. Match `message` and `edit` events. Use `history` to reconcile a gap. Without `--limit`, the stream runs until interrupted.
 
 ## Authorized actions
 

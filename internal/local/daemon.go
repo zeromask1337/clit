@@ -72,7 +72,7 @@ func (s *server) handle(parent context.Context, conn net.Conn, stop context.Canc
 	}
 	// Concurrent mutations can make a single reply satisfy two tests. Passive
 	// listeners can coexist with a send or another listener on this profile.
-	if r.Op != "wait" {
+	if r.Op != "wait" && r.Op != "watch" {
 		select {
 		case s.busy <- struct{}{}:
 			defer func() { <-s.busy }()
@@ -86,6 +86,17 @@ func (s *server) handle(parent context.Context, conn net.Conn, stop context.Canc
 	conn.SetDeadline(time.Now().Add(r.Timeout + time.Second))
 	// A closed caller must not leave the daemon waiting or issuing more writes.
 	go func() { var b [1]byte; conn.Read(b[:]); cancel() }()
+	if r.Op == "watch" && !r.DryRun {
+		conn.SetReadDeadline(time.Time{})
+		send := func(frame runner.Result) error {
+			conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			return enc.Encode(frame)
+		}
+		if err := runner.Watch(ctx, s.api, s.events, r, send); err != nil && ctx.Err() == nil {
+			send(runner.Result{Action: "watch", Error: err.Error()})
+		}
+		return
+	}
 	enc.Encode(runner.Execute(ctx, s.api, s.events, r))
 }
 
@@ -307,19 +318,10 @@ func (p Profile) Call(ctx context.Context, r runner.Request) (runner.Result, err
 	if r.DryRun {
 		return runner.Execute(ctx, nil, nil, r), nil
 	}
-	if err := p.checkDir(); err != nil {
-		if os.IsNotExist(err) {
-			return runner.Result{}, errNoLogin
-		}
-		return runner.Result{}, err
+	if r.Op == "watch" {
+		return runner.Result{}, errors.New("watch requires a streaming connection")
 	}
-	c, err := p.dial(ctx)
-	if err != nil && (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT)) {
-		if err = p.Start(ctx); err != nil {
-			return runner.Result{}, err
-		}
-		c, err = p.dial(ctx)
-	}
+	c, err := p.connect(ctx)
 	if err != nil {
 		return runner.Result{}, err
 	}
@@ -329,4 +331,24 @@ func (p Profile) Call(ctx context.Context, r runner.Request) (runner.Result, err
 		result.Error = "incompatible daemon, run clit daemon stop for this profile and retry"
 	}
 	return result, err
+}
+
+func (p Profile) connect(ctx context.Context) (net.Conn, error) {
+	if err := p.checkDir(); err != nil {
+		if os.IsNotExist(err) {
+			return nil, errNoLogin
+		}
+		return nil, err
+	}
+	c, err := p.dial(ctx)
+	if err != nil && (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT)) {
+		if err = p.Start(ctx); err != nil {
+			return nil, err
+		}
+		c, err = p.dial(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }

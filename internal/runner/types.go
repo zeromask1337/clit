@@ -107,6 +107,7 @@ type Result struct {
 	Answer     *Answer   `json:"answer,omitempty"`
 	Invite     *Invite   `json:"invite,omitempty"`
 	Action     string    `json:"action,omitempty"`
+	Event      string    `json:"event,omitempty"`
 	Peer       *Peer     `json:"peer,omitempty"`
 	To         int64     `json:"to,omitempty"`
 	MessageID  int       `json:"message_id,omitempty"`

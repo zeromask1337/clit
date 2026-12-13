@@ -130,7 +130,7 @@ func (r *Request) Normalize() error {
 	if r.Timeout <= 0 || r.Timeout > 5*time.Minute {
 		return errors.New("timeout must be positive and at most 5m")
 	}
-	if r.Limit < 1 || r.Limit > 100 {
+	if (r.Limit < 1 || r.Limit > 100) && !(r.Op == "watch" && r.Limit == 0) {
 		return errors.New("limit must be 1 through 100")
 	}
 	for _, id := range []int{r.Message, r.Topic, r.ReplyTo, r.Before, r.After, r.Offset} {
@@ -221,7 +221,7 @@ func (r Request) validateChat() error {
 		}
 	}
 	switch r.Op {
-	case "me", "resolve", "contacts", "members", "topics", "history", "get", "wait",
+	case "me", "resolve", "contacts", "members", "topics", "history", "get", "wait", "watch",
 		"pin", "unpin", "read", "unread", "mute", "unmute", "archive", "unarchive", "chat join":
 	case "dialogs":
 		if _, err := ParseCursor(r.Cursor); err != nil {
