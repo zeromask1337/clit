@@ -66,7 +66,7 @@ func (r Request) previewDetails() string {
 	if r.Revoke {
 		details.WriteString(" for everyone")
 	}
-	if r.Remove {
+	if r.Remove && r.Op == "react" {
 		details.WriteString(" remove reactions")
 	}
 	if r.Silent {

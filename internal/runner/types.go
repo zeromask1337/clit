@@ -132,6 +132,7 @@ type Result struct {
 	MS         int64     `json:"ms"`
 
 	ChannelsResult
+	AccountResult
 }
 
 // API methods that mutate Telegram are only called by Execute after validation
@@ -147,6 +148,7 @@ type API interface {
 	ChannelsAPI
 	GroupsAPI
 	MediaAPI
+	AccountAPI
 	Resolve(context.Context, string) (Peer, error)
 	History(context.Context, Peer, int) ([]Message, error)
 	Get(context.Context, Peer, int) (Message, error)

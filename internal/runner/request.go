@@ -49,6 +49,7 @@ type Request struct {
 	Silent, NoPreview, Remove, Confirm, Revoke bool
 
 	ChannelsOptions
+	AccountOptions
 }
 
 var (
@@ -197,6 +198,8 @@ func (r *Request) Normalize() error {
 		return r.validateInboxAction()
 	case "media photo", "media voice", "media album", "poll create", "poll vote", "poll results", "poll stop":
 		return r.validateMedia()
+	case "account show", "account update", "account username", "account blocked", "account block", "account unblock", "privacy get", "privacy set", "logout":
+		return r.validateAccount()
 	case "check", "join":
 		if _, err := InviteHash(r.Target); err != nil {
 			return err

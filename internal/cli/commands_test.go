@@ -96,6 +96,12 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"poll vote":    "@Forum --message 12 --poll-choice 2",
 		"poll results": "@Forum --message 12 --topic 2",
 		"poll stop":    "@Forum --message 12",
+
+		"account show": "", "account blocked": "--offset 5 --limit 2",
+		"account update":   "--account-first-name secret --account-last-name secret --about secret",
+		"account username": "--username secret", "account block": "@Alice", "account unblock": "73",
+		"privacy get": "--privacy-key phone-number", "privacy set": "--privacy-key last-seen --privacy-rule contacts",
+		"logout": "--profile qa",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {
