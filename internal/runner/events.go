@@ -7,11 +7,13 @@ import (
 	"sync"
 )
 
-// Events buffers only the requested chat and optional sender. Handlers never wait on CLI
-// consumers, including while an RPC is still returning its acknowledgement.
+// Events buffers messages only for the requested chat and optional sender.
+// Handlers never wait on CLI consumers, even during RPC acknowledgement.
 type Events struct {
 	mu        sync.Mutex
 	listeners map[*subscription]struct{}
+
+	secretRequests []SecretChatRequest
 }
 
 type event struct {
@@ -51,6 +53,9 @@ func (s *subscription) signalGap() {
 func (e *Events) Gap(chat int64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if chat == 0 {
+		e.secretRequests = nil
+	}
 	for s := range e.listeners {
 		if chat == 0 || s.chat == chat {
 			s.signalGap()

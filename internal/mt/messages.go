@@ -130,6 +130,9 @@ func Options(dir string, account int64, bus *runner.Events) user.Options {
 				case *tg.UpdateMessageReactions:
 					bus.Reactions(peerID(v.Peer), v.MsgID, v.TopMsgID, reactionCounts(v.Reactions))
 					continue
+				case *tg.UpdateEncryption:
+					observeSecretRequest(bus, account, v.Chat)
+					continue
 				case *tg.UpdateNewMessage:
 					raw = v.Message
 				case *tg.UpdateNewChannelMessage:

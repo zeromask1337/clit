@@ -55,7 +55,11 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 		err = res.test(ctx, api, events, r, step)
 	default:
 		res.Action = r.action()
-		err = res.chat(ctx, api, events, r, step)
+		if r.isPlatform() {
+			err = res.platform(ctx, api, events, r, step)
+		} else {
+			err = res.chat(ctx, api, events, r, step)
+		}
 	}
 	res.finish(start, err)
 	return

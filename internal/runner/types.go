@@ -97,6 +97,7 @@ type Answer struct {
 }
 
 type Result struct {
+	PlatformResult
 	OK         bool      `json:"ok"`
 	Error      string    `json:"error,omitempty"`
 	Step       string    `json:"step,omitempty"`
@@ -134,6 +135,7 @@ type API interface {
 	Messaging
 	ChatManagement
 	ForumsAPI
+	PlatformAPI
 	Resolve(context.Context, string) (Peer, error)
 	History(context.Context, Peer, int) ([]Message, error)
 	Get(context.Context, Peer, int) (Message, error)

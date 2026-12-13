@@ -83,6 +83,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.IntVar(&r.Limit, "limit", 10, "Maximum results (1–100, default 10, unlimited for watch)")
 	f.StringVar(&r.TopicColor, "topic-color", "", "Fallback icon color in hex (6FB9F0, FFD67E, CB86DB, 8EEE98, FF93B2 or FB6F5F)")
 	f.StringVar(&r.TopicIcon, "topic-icon", "", "Custom emoji ID, or 0 on edit to restore the fallback icon")
+	platformFlags(f, r)
 	h := f.BoolP("help", "h", false, "")
 	version := f.Bool("version", false, "")
 	normalized, err := normalizeArgs(f, args)

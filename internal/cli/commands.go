@@ -88,6 +88,34 @@ var sections = []section{
 		{"topic unhide", "CHAT", "topic", "", "Show General (--topic 1)"},
 		{"topic delete", "CHAT", "topic", "confirm", "Delete a topic and its history for everyone, requires --confirm to execute"},
 	}},
+	{"Stories", "read", []command{
+		{"story list", "CHAT", "", "cursor limit", "List active stories, newest first"},
+		{"story get", "CHAT", "story-id", "", "Inspect a story without marking it read"},
+		{"story pinned", "CHAT", "", "cursor limit", "List stories pinned on a profile"},
+		{"story archive", "", "", "cursor limit", "List your own archived stories"},
+	}},
+	{"Manage stories", "write", []command{
+		{"story read", "CHAT", "story-id", "", "Mark stories read through this ID"},
+		{"story hide", "CHAT", "", "", "Hide this peer's stories from your main story bar"},
+		{"story unhide", "CHAT", "", "", "Restore this peer's stories to your main story bar"},
+		{"story delete", "", "story-id", "confirm", "Delete one of your own stories, requires --confirm to execute"},
+	}},
+	{"Calls", "read", []command{
+		{"call history", "", "", "call-missed before limit", "List private call records from service messages"},
+		{"call info", "CHAT", "", "", "Inspect the current or scheduled group call"},
+		{"call participants", "CHAT", "call-id", "cursor limit", "List visible participants in the selected group call"},
+	}},
+	{"Scheduled call reminders", "write", []command{
+		{"call subscribe", "CHAT", "call-id", "", "Notify me when the scheduled call starts"},
+		{"call unsubscribe", "CHAT", "call-id", "", "Turn off my scheduled call reminder"},
+	}},
+	{"Telegram Stars", "read", []command{
+		{"stars balance", "", "", "", "Show your Telegram Stars balance"},
+		{"stars history", "", "", "stars-direction cursor limit", "List your Telegram Stars transactions"},
+	}},
+	{"Secret chats", "read", []command{
+		{"secret requests", "", "", "limit", "List incoming request metadata observed by this running daemon"},
+	}},
 }
 
 // Select the longest command path from the same catalog used for help.

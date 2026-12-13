@@ -18,6 +18,7 @@ import (
 // can reach a Telegram client.
 type Request struct {
 	ForumsOptions
+	PlatformOptions
 	Op      string
 	Target  string
 	Group   string
@@ -157,6 +158,12 @@ func (r *Request) Normalize() error {
 	}
 	if r.ForumsOptions != (ForumsOptions{}) {
 		return errors.New("topic appearance options require topic create or topic edit")
+	}
+	if r.isPlatform() {
+		return r.validatePlatform()
+	}
+	if r.PlatformOptions != (PlatformOptions{}) {
+		return errors.New("unexpected platform options")
 	}
 	switch r.Op {
 	case "check", "join":
