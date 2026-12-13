@@ -47,9 +47,9 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.BoolVar(&opt.login.TestApp, "test-app", false, "Use Telegram's limited sample app on real Telegram (local test build)")
 	f.StringVar(&r.Target, "chat", "", "Use this chat in place of the positional CHAT")
 	f.StringVar(&r.Group, "group", "", "Bot test group username or signed ID")
-	f.StringVar(&r.Text, "text", "", "Message text or file caption (plain by default)")
+	f.StringVar(&r.Text, "text", "", "Message text, caption or poll question (plain by default)")
 	stdin := f.Bool("stdin", false, "Read text from stdin, preserving newlines, instead of --text")
-	f.StringVar(&r.File, "file", "", "Upload a local file as a document")
+	f.StringVar(&r.File, "file", "", "Local upload path (repeat for media album)")
 	f.StringVar(&r.Output, "output", "", "New local file path, never overwritten")
 	f.StringVar(&r.To, "to", "", "Destination chat for a forward")
 	f.StringVar(&r.From, "from", "", "Only messages from this sender")
@@ -90,6 +90,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.StringVar(&r.Format, "format", "", "Text or caption format (plain, markdown or html, default plain)")
 	f.StringVar(&r.Schedule, "schedule", "", "Delivery time in RFC3339 or Unix seconds, 30 seconds to 365 days ahead")
 	f.StringVar(&r.Messages, "messages", "", "1–20 distinct message IDs separated by commas")
+	mediaFlags(f, r)
 	h := f.BoolP("help", "h", false, "")
 	version := f.Bool("version", false, "")
 	normalized, err := normalizeArgs(f, args)
@@ -97,6 +98,9 @@ func parseInput(args []string, in io.Reader) (options, error) {
 		return opt, err
 	}
 	if err := f.ParseAll(normalized, func(flag *pflag.Flag, value string) error {
+		if flag.Name == "poll-answer" || flag.Name == "poll-choice" || flag.Changed && flag.Name == "file" {
+			return appendMediaFlag(f, r, flag.Name, value)
+		}
 		if flag.Changed {
 			return fmt.Errorf("duplicate --%s", flag.Name)
 		}
@@ -139,6 +143,9 @@ func parseInput(args []string, in io.Reader) (options, error) {
 		return opt, errors.New("unknown command, try clit --help")
 	}
 	name := cmd.name
+	if name != "media album" && len(r.AlbumFiles) > 0 {
+		return opt, errors.New("duplicate --file")
+	}
 	a = a[consumed:]
 	flags := cmd.flags(effect)
 	var bad error

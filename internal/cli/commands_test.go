@@ -89,6 +89,13 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"draft set": "me --text **secret** --format markdown", "draft clear": "me",
 		"bulk forward": "-123 --messages 5,6 --to @Forum --topic 8 --silent",
 		"bulk delete":  "-123 --messages 7,8 --revoke",
+		"media photo":  "me --file ./secret.jpg --text secret --media-spoiler",
+		"media voice":  "@Alice --file ./secret.ogg --reply-to 3",
+		"media album":  "-123 --file ./secret.jpg --file ./secret.png --silent",
+		"poll create":  "@Forum --topic 2 --text secret --poll-answer secret1 --poll-answer secret2",
+		"poll vote":    "@Forum --message 12 --poll-choice 2",
+		"poll results": "@Forum --message 12 --topic 2",
+		"poll stop":    "@Forum --message 12",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {

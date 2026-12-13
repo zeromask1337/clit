@@ -101,6 +101,7 @@ type Result struct {
 	GroupsResult
 	InboxResult
 	MessagingResult
+	MediaResult
 	OK         bool      `json:"ok"`
 	Error      string    `json:"error,omitempty"`
 	Step       string    `json:"step,omitempty"`
@@ -145,6 +146,7 @@ type API interface {
 	PlatformAPI
 	ChannelsAPI
 	GroupsAPI
+	MediaAPI
 	Resolve(context.Context, string) (Peer, error)
 	History(context.Context, Peer, int) ([]Message, error)
 	Get(context.Context, Peer, int) (Message, error)

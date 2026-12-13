@@ -22,6 +22,7 @@ type Request struct {
 	GroupsOptions
 	InboxOptions
 	MessagingOptions
+	MediaOptions
 	Op      string
 	Target  string
 	Group   string
@@ -188,9 +189,14 @@ func (r *Request) Normalize() error {
 	if err := r.normalizeMessaging(); err != nil {
 		return err
 	}
+	if err := r.validateMediaOptions(); err != nil {
+		return err
+	}
 	switch r.Op {
 	case "folder list", "folder create", "folder update", "folder delete", "chat pin", "chat unpin":
 		return r.validateInboxAction()
+	case "media photo", "media voice", "media album", "poll create", "poll vote", "poll results", "poll stop":
+		return r.validateMedia()
 	case "check", "join":
 		if _, err := InviteHash(r.Target); err != nil {
 			return err
