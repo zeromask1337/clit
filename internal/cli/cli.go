@@ -80,6 +80,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.BoolVar(&r.DryRun, "dry-run", false, "Validate and preview offline without a session")
 	f.DurationVar(&r.Timeout, "timeout", 10*time.Second, "Operation timeout (default 10s, maximum 5m)")
 	f.IntVar(&r.Limit, "limit", 10, "Maximum results (1–100, default 10)")
+	platformFlags(f, r)
 	h := f.BoolP("help", "h", false, "")
 	version := f.Bool("version", false, "")
 	normalized, err := normalizeArgs(f, args)

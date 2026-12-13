@@ -53,6 +53,14 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"invite check": "t.me/+secret", "test start": "@ExampleBot --payload secret",
 		"test startgroup": "@ExampleBot --group=-50", "test send": "@ExampleBot --text secret",
 		"test press": "@ExampleBot --message 3 --button secret",
+		"story list": "@Alice --limit 3", "story get": "@Alice --story-id 7",
+		"story pinned": "@Newsroom --cursor 9", "story archive": "--limit 5",
+		"story read": "@Alice --story-id 7", "story hide": "@Alice", "story unhide": "@Alice",
+		"story delete": "--story-id 8", "call history": "--call-missed --before 9",
+		"call info": "-1000000000090", "call participants": "@Forum --call-id 99 --cursor secret",
+		"call subscribe": "@Forum --call-id 99", "call unsubscribe": "@Forum --call-id 99",
+		"stars balance": "", "stars history": "--stars-direction outbound --cursor secret",
+		"secret requests": "--limit 5",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {
@@ -75,7 +83,7 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 			OK      bool
 			Preview string
 		}
-		if err := json.Unmarshal(out.Bytes(), &result); code != 0 || err != nil || !result.OK || result.Preview == "" || strings.Contains(out.String(), "secret") {
+		if err := json.Unmarshal(out.Bytes(), &result); code != 0 || err != nil || !result.OK || result.Preview == "" || strings.Contains(strings.Replace(out.String(), cmd.Name, "", 1), "secret") {
 			t.Errorf("%s returned %d %s", cmd.Name, code, out.String())
 		}
 	}

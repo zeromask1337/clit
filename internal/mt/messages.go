@@ -116,6 +116,9 @@ func Options(dir string, account int64, bus *runner.Events) user.Options {
 				var raw tg.MessageClass
 				edit := false
 				switch v := u.(type) {
+				case *tg.UpdateEncryption:
+					observeSecretRequest(bus, account, v.Chat)
+					continue
 				case *tg.UpdateNewMessage:
 					raw = v.Message
 				case *tg.UpdateNewChannelMessage:
