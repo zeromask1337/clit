@@ -16,7 +16,7 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 		return
 	}
 	if r.DryRun {
-		res.Preview = r.Op
+		res.Preview = r.action()
 		if r.Op != "check" && r.Op != "join" && r.Target != "" {
 			res.Preview += " " + r.Target
 		}
@@ -29,6 +29,7 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 		if r.Op == "startgroup" && r.Payload == "" {
 			res.Preview = "add " + r.Target + " to " + r.Group + " + verify"
 		}
+		res.Preview += r.previewDetails()
 		res.finish(start, nil)
 		return
 	}
@@ -42,17 +43,6 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 	}
 	var err error
 	switch r.Op {
-	case "dialogs":
-		step("dialogs")
-		res.Dialogs, err = api.Dialogs(ctx, r.Limit)
-	case "history":
-		step("resolve")
-		var peer Peer
-		if peer, err = api.Resolve(ctx, r.Target); err == nil {
-			res.Chat = peer.ID
-			step("history")
-			res.Messages, err = api.History(ctx, peer, r.Limit)
-		}
 	case "check", "join":
 		step(r.Op)
 		hash, _ := InviteHash(r.Target)
@@ -61,8 +51,11 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 		if invite.Status != "" {
 			res.Invite = &invite
 		}
-	default:
+	case "start", "startgroup", "send", "press":
 		err = res.test(ctx, api, events, r, step)
+	default:
+		res.Action = r.action()
+		err = res.chat(ctx, api, events, r, step)
 	}
 	res.finish(start, err)
 	return
@@ -110,7 +103,7 @@ func (res *Result) test(ctx context.Context, api API, events *Events, r Request,
 			}
 		}
 	}
-	filter := match{chat: peer.ID, bot: bot.ID, topic: r.Topic, expect: r.Expect}
+	filter := match{chat: peer.ID, sender: bot.ID, topic: r.Topic, expect: r.Expect}
 	var data []byte
 	if r.Op == "press" {
 		step("inspect button")
@@ -236,7 +229,7 @@ func (res *Result) add(ctx context.Context, api API, peer, bot Peer, step func(s
 		return err
 	}
 	if !present {
-		return errors.New("bot membership was not confirmed")
+		return errors.New("membership was not confirmed")
 	}
 	res.Membership = "added"
 	return nil

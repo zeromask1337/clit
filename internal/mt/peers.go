@@ -1,4 +1,4 @@
-// Package mt adapts the gotd user client to the bot test runner.
+// Package mt adapts the gotd user client to the command runner.
 package mt
 
 import (
@@ -9,20 +9,22 @@ import (
 
 	"clit/internal/runner"
 	"github.com/gotd/td/constant"
+	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/telegram/peers"
 	"github.com/gotd/td/telegram/user"
 	"github.com/gotd/td/tg"
 )
 
 type Client struct {
-	api   *tg.Client
-	peers *peers.Manager
-	apply func(context.Context, tg.UpdatesClass) error
-	track func(context.Context, int64, int64, int) error
+	download func(tg.InputFileLocationClass) *downloader.Builder
+	api      *tg.Client
+	peers    *peers.Manager
+	apply    func(context.Context, tg.UpdatesClass) error
+	track    func(context.Context, int64, int64, int) error
 }
 
 func New(u *user.User) *Client {
-	return &Client{api: u.API(), peers: u.Peers(), apply: u.Updates().Handle, track: u.Updates().TrackChannel}
+	return &Client{download: u.Client().Download, api: u.API(), peers: u.Peers(), apply: u.Updates().Handle, track: u.Updates().TrackChannel}
 }
 
 func channelID(id int64) int64 {
@@ -44,6 +46,9 @@ func peerID(p tg.PeerClass) int64 {
 }
 
 func input(p runner.Peer) tg.InputPeerClass {
+	if p.Self {
+		return &tg.InputPeerSelf{}
+	}
 	switch p.Kind {
 	case "group":
 		return &tg.InputPeerChat{ChatID: -p.ID}
@@ -64,12 +69,14 @@ func asPeer(p peers.Peer) runner.Peer {
 	switch v := p.(type) {
 	case peers.User:
 		out.Kind = "user"
+		out.Self = v.Self()
 		if v.Raw().Bot {
 			out.Kind = "bot"
 		}
 		out.Hash = v.Raw().AccessHash
 	case peers.Channel:
 		out.Kind = "channel"
+		out.Forum = v.Raw().Forum
 		if v.Raw().Megagroup && !v.Raw().Broadcast {
 			out.Kind = "supergroup"
 		}
@@ -83,11 +90,13 @@ func asPeer(p peers.Peer) runner.Peer {
 func (c *Client) Resolve(ctx context.Context, s string) (runner.Peer, error) {
 	var p peers.Peer
 	var err error
-	if n, e := strconv.ParseInt(s, 10, 64); e == nil {
+	if s == "me" {
+		p, err = c.peers.Self(ctx)
+	} else if n, e := strconv.ParseInt(s, 10, 64); e == nil {
 		p, err = c.peers.ResolveTDLibID(ctx, constant.TDLibPeerID(n))
 		if err != nil && ctx.Err() == nil {
 			// A cold session may know the signed ID but still need its access hash.
-			if _, loadErr := c.Dialogs(ctx, 100); loadErr == nil {
+			if _, _, loadErr := c.ListDialogs(ctx, runner.DialogQuery{Limit: 100}); loadErr == nil {
 				p, err = c.peers.ResolveTDLibID(ctx, constant.TDLibPeerID(n))
 			}
 		}
@@ -97,77 +106,31 @@ func (c *Client) Resolve(ctx context.Context, s string) (runner.Peer, error) {
 	if err != nil {
 		return runner.Peer{}, err
 	}
-	return asPeer(p), nil
+	peer := asPeer(p)
+	if id, err := strconv.ParseInt(s, 10, 64); err == nil && peer.ID != id {
+		return runner.Peer{}, errors.New("resolved chat ID differs from requested ID")
+	}
+	if s == "me" && !peer.Self {
+		return runner.Peer{}, errors.New("could not confirm signed-in user")
+	}
+	return peer, nil
 }
 
-func (c *Client) Dialogs(ctx context.Context, limit int) ([]runner.Peer, error) {
-	raw, err := c.api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}, Limit: limit})
-	if err != nil {
-		return nil, err
-	}
-	d, ok := raw.AsModified()
-	if !ok {
-		return nil, errors.New("missing dialogs")
-	}
-	if err := c.peers.Apply(ctx, d.GetUsers(), d.GetChats()); err != nil {
-		return nil, err
-	}
-	found := map[int64]runner.Peer{}
-	for _, v := range d.GetUsers() {
-		if u, ok := v.(*tg.User); ok {
-			p := asPeer(c.peers.User(u))
-			found[p.ID] = p
-		}
-	}
-	for _, v := range d.GetChats() {
-		var p runner.Peer
-		switch v := v.(type) {
-		case *tg.Chat:
-			p = asPeer(c.peers.Chat(v))
-		case *tg.Channel:
-			p = asPeer(c.peers.Channel(v))
-		default:
-			continue
-		}
-		found[p.ID] = p
-	}
-	var result []runner.Peer
-	for _, dialog := range d.GetDialogs() {
-		if v, ok := dialog.(*tg.Dialog); ok {
-			if p, exists := found[peerID(v.Peer)]; exists {
-				result = append(result, p)
-			}
-		}
-		if len(result) == limit {
-			break
-		}
-	}
-	return result, nil
-}
-
-func (c *Client) Member(ctx context.Context, group, bot runner.Peer) (bool, error) {
+func (c *Client) Member(ctx context.Context, group, user runner.Peer) (bool, error) {
 	switch group.Kind {
 	case "group":
-		full, err := c.api.MessagesGetFullChat(ctx, -group.ID)
+		members, _, err := c.basicMembers(ctx, group)
 		if err != nil {
 			return false, err
 		}
-		chat, ok := full.FullChat.(*tg.ChatFull)
-		if !ok || chat.ID != -group.ID {
-			return false, errors.New("group identity changed")
-		}
-		members, ok := chat.Participants.(*tg.ChatParticipants)
-		if !ok {
-			return false, errors.New("cannot inspect group participants")
-		}
 		for _, p := range members.Participants {
-			if p.GetUserID() == bot.ID {
+			if p.GetUserID() == user.ID {
 				return true, nil
 			}
 		}
 		return false, nil
 	case "supergroup":
-		resp, err := c.api.ChannelsGetParticipant(ctx, &tg.ChannelsGetParticipantRequest{Channel: channel(group), Participant: input(bot)})
+		resp, err := c.api.ChannelsGetParticipant(ctx, &tg.ChannelsGetParticipantRequest{Channel: channel(group), Participant: input(user)})
 		if tg.IsUserNotParticipant(err) {
 			return false, nil
 		}
@@ -178,9 +141,9 @@ func (c *Client) Member(ctx context.Context, group, bot runner.Peer) (bool, erro
 		case *tg.ChannelParticipantLeft:
 			return false, nil
 		case *tg.ChannelParticipantBanned:
-			return !p.Left && !p.BannedRights.ViewMessages && peerID(p.Peer) == bot.ID, nil
+			return !p.Left && !p.BannedRights.ViewMessages && peerID(p.Peer) == user.ID, nil
 		case interface{ GetUserID() int64 }:
-			return p.GetUserID() == bot.ID, nil
+			return p.GetUserID() == user.ID, nil
 		default:
 			return false, errors.New("unknown participant type")
 		}
@@ -189,8 +152,8 @@ func (c *Client) Member(ctx context.Context, group, bot runner.Peer) (bool, erro
 	}
 }
 
-func (c *Client) Add(ctx context.Context, group, bot runner.Peer) error {
-	u := &tg.InputUser{UserID: bot.ID, AccessHash: bot.Hash}
+func (c *Client) Add(ctx context.Context, group, user runner.Peer) error {
+	u := &tg.InputUser{UserID: user.ID, AccessHash: user.Hash}
 	var resp *tg.MessagesInvitedUsers
 	var err error
 	switch group.Kind {
@@ -205,8 +168,8 @@ func (c *Client) Add(ctx context.Context, group, bot runner.Peer) error {
 		return err
 	}
 	for _, missing := range resp.MissingInvitees {
-		if missing.UserID == bot.ID {
-			return fmt.Errorf("Telegram could not invite bot %d (missing_invitees)", bot.ID)
+		if missing.UserID == user.ID {
+			return fmt.Errorf("Telegram could not invite user %d (missing_invitees)", user.ID)
 		}
 	}
 	return c.apply(ctx, resp.Updates)
@@ -256,21 +219,9 @@ func (c *Client) Invite(ctx context.Context, hash string, join bool) (runner.Inv
 		return result, nil
 	}
 	reply, err := c.api.MessagesImportChatInvite(ctx, hash)
-	if tg.IsInviteRequestSent(err) {
-		result.Status = "pending"
-		return result, nil
+	status, err := c.joinResult(ctx, reply, err)
+	if status != "" {
+		result.Status = status
 	}
-	if err != nil {
-		return result, err
-	}
-	switch v := reply.(type) {
-	case *tg.MessagesChatInviteJoinResultOk:
-		result.Status = "joined"
-		return result, c.apply(ctx, v.Updates)
-	case *tg.MessagesChatInviteJoinResultWebView:
-		result.Status = "webview_required"
-		return result, errors.New("complete this invitation in a Telegram client")
-	default:
-		return result, errors.New("unexpected join result")
-	}
+	return result, err
 }

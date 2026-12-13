@@ -1,0 +1,132 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "clit-catalog-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(home)
+	t.Setenv("CLIT_HOME", home)
+	t.Setenv("CLIT_PROFILE", "isolated")
+	var out bytes.Buffer
+	if Run(t.Context(), []string{"commands"}, &out) != 0 {
+		t.Fatal(out.String())
+	}
+	var info struct {
+		OK       bool
+		Version  string
+		Commands []struct {
+			Name, Effect, Usage, Target string
+			Flags, Required             []string
+		}
+		Flags map[string]any
+	}
+	if err := json.Unmarshal(out.Bytes(), &info); err != nil || !info.OK || info.Version != Version {
+		t.Fatal(err, out.String())
+	}
+	examples := map[string]string{
+		"me": "", "resolve": "me", "dialogs": "--query Team --unread --archived --cursor=-42:111:22:0",
+		"contacts": "--offset 2", "find": "--query Alice", "members": "-123 --query Alex",
+		"topics": "@Forum", "history": "-1000000000042 --before 9 --topic 2",
+		"get": "me --message 3", "search": "@Forum --query secret --from @Alice --topic 3",
+		"search-all": "--query secret", "wait": "@Forum --after 42 --expect secret --from @Alice",
+		"send":     "me --file /no/such/secret --text secret --silent",
+		"reply":    "--chat=-12 --message 5 --text secret --no-preview",
+		"download": "@Alice --message 3 --output ./secret",
+		"forward":  "@Alice --message 5 --to -12345 --topic 8",
+		"edit":     "me --message 5 --text secret", "react": "me --message 5 --emoji 👍",
+		"pin": "@Forum --message 7 --silent", "unpin": "@Forum --message 7",
+		"delete": "-123 --message 7 --revoke", "read": "@Alice --message 2",
+		"unread": "@Alice", "mute": "@Alice", "unmute": "@Alice", "archive": "123", "unarchive": "123",
+		"join": "@Forum", "leave": "@Forum", "group add": "-50 --user @Alice",
+		"group create": "--title secret --user @Alice", "invite join": "t.me/+secret",
+		"invite check": "t.me/+secret", "test start": "@ExampleBot --payload secret",
+		"test startgroup": "@ExampleBot --group=-50", "test send": "@ExampleBot --text secret",
+		"test press": "@ExampleBot --message 3 --button secret",
+	}
+	for _, cmd := range info.Commands {
+		if cmd.Effect == "local" {
+			continue
+		}
+		example, ok := examples[cmd.Name]
+		if !ok || !strings.HasPrefix(cmd.Usage, "clit "+cmd.Name) || !slices.Contains(cmd.Flags, "dry-run") {
+			t.Fatalf("incomplete command %+v", cmd)
+		}
+		delete(examples, cmd.Name)
+		for _, flag := range cmd.Flags {
+			if _, ok := info.Flags[flag]; !ok {
+				t.Fatalf("undocumented --%s on %s", flag, cmd.Name)
+			}
+		}
+		args := strings.Fields(cmd.Name + " " + example + " --dry-run")
+		out.Reset()
+		code := Run(t.Context(), args, &out)
+		var result struct {
+			OK      bool
+			Preview string
+		}
+		if err := json.Unmarshal(out.Bytes(), &result); code != 0 || err != nil || !result.OK || result.Preview == "" || strings.Contains(out.String(), "secret") {
+			t.Errorf("%s returned %d %s", cmd.Name, code, out.String())
+		}
+	}
+	if len(examples) != 0 {
+		t.Fatal("missing commands", examples)
+	}
+	if files, err := os.ReadDir(home); err != nil || len(files) != 0 {
+		t.Fatalf("offline commands created files %v", files)
+	}
+}
+
+func TestChatUsageErrors(t *testing.T) {
+	for _, args := range []string{
+		"send @Alice", "send @Alice --text --dry-run", "send @Alice --text --dry-run=true", "send @Alice --text --help", "send @Alice --text hi --expect pong", "send @Alice --text hi --group @Forum",
+		"send @Alice --text hi --reply-to 0", "send -100 -200 --text hi", "send @Alice --chat @Bob --text hi",
+		"send --chat @Alice --chat @Bob --text hi", "send me --file f --no-preview",
+		"send me --text hi --stdin", "reply @Alice --text hi", "history @Alice --before 4 --after 1",
+		"history @Alice --topic 0", "search --query text", "search-all @Alice --query text",
+		"edit me --message 1", "delete @Alice --message 2", "leave -42", "react @Alice --message 3",
+		"react @Alice --message 3 --emoji 👍 --remove", "forward me --message 5 --to t.me/+secret",
+		"download me --message 0 --output f", "group create --title name --user me",
+		"get me --message 2147483648", "dialogs --cursor nonsense", "find --query=",
+		"contacts --offset -1", "wait @Forum --timeout 6m", "send me --text hi --confirm",
+	} {
+		t.Run(args, func(t *testing.T) {
+			var out bytes.Buffer
+			if code := Run(t.Context(), strings.Fields(args), &out); code != 2 || !json.Valid(out.Bytes()) {
+				t.Fatalf("got %d %s", code, &out)
+			}
+		})
+	}
+}
+
+func TestInputAndSignedTargets(t *testing.T) {
+	opt, err := parseInput([]string{"send", "-123", "--stdin", "--file", "doc.txt", "--reply-to", "008"}, strings.NewReader("Привет\nworld\n"))
+	want, _ := filepath.Abs("doc.txt")
+	r := opt.request
+	if err != nil || r.Op != "message send" || r.Text != "Привет\nworld\n" || r.File != want || r.Target != "-123" || r.ReplyTo != 8 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	opt, err = parse([]string{"send", "me", "--text", "-123"})
+	if err != nil || opt.request.Text != "-123" {
+		t.Fatal(opt, err)
+	}
+	for _, bad := range []string{"", " ", strings.Repeat("x", 4097), strings.Repeat("😀", 4097), "\xff"} {
+		if _, err := parseInput([]string{"send", "me", "--stdin"}, strings.NewReader(bad)); err == nil {
+			t.Fatal("invalid input accepted")
+		}
+	}
+	var out bytes.Buffer
+	if code := Run(t.Context(), []string{"send", "--help"}, &out); code != 0 || !strings.Contains(out.String(), "--reply-to") || strings.Contains(out.String(), "test start") {
+		t.Fatal(&out)
+	}
+}

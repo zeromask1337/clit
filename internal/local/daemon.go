@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -19,6 +20,10 @@ import (
 )
 
 const dialTimeout = 2 * time.Second
+
+// Prefix data operations so pre-0.2 daemons reject requests with newer
+// semantics instead of silently ignoring routing or filtering flags.
+const wirePrefix = "v2/"
 
 type Status struct {
 	OK      bool   `json:"ok"`
@@ -56,17 +61,21 @@ func (s *server) handle(parent context.Context, conn net.Conn, stop context.Canc
 		stop()
 		return
 	}
+	r.Op = strings.TrimPrefix(r.Op, wirePrefix)
 	if err := r.Normalize(); err != nil {
 		enc.Encode(runner.Result{Error: err.Error()})
 		return
 	}
-	// Concurrent mutations can make a single reply satisfy two tests.
-	select {
-	case s.busy <- struct{}{}:
-		defer func() { <-s.busy }()
-	default:
-		enc.Encode(runner.Result{Error: "another operation is running on this profile"})
-		return
+	// Concurrent mutations can make a single reply satisfy two tests. Passive
+	// listeners can coexist with a send or another listener on this profile.
+	if r.Op != "wait" {
+		select {
+		case s.busy <- struct{}{}:
+			defer func() { <-s.busy }()
+		default:
+			enc.Encode(runner.Result{Error: "another operation is running on this profile"})
+			return
+		}
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -310,5 +319,10 @@ func (p Profile) Call(ctx context.Context, r runner.Request) (runner.Result, err
 	if err != nil {
 		return runner.Result{}, err
 	}
-	return exchange(ctx, c, r)
+	r.Op = wirePrefix + r.Op
+	result, err := exchange(ctx, c, r)
+	if err == nil && !result.OK && result.Error == "unknown command" {
+		result.Error = "incompatible daemon, run clit daemon stop for this profile and retry"
+	}
+	return result, err
 }
