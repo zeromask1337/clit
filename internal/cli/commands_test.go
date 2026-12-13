@@ -70,6 +70,7 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 			}
 		}
 		args := strings.Fields(cmd.Name + " " + example + " --dry-run")
+		checkWireRequest(t, args)
 		out.Reset()
 		code := Run(t.Context(), args, &out)
 		var result struct {
