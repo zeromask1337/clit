@@ -21,6 +21,7 @@ type Request struct {
 	PlatformOptions
 	GroupsOptions
 	InboxOptions
+	MessagingOptions
 	Op      string
 	Target  string
 	Group   string
@@ -184,6 +185,9 @@ func (r *Request) Normalize() error {
 	if err := r.validateInbox(); err != nil {
 		return err
 	}
+	if err := r.normalizeMessaging(); err != nil {
+		return err
+	}
 	switch r.Op {
 	case "folder list", "folder create", "folder update", "folder delete", "chat pin", "chat unpin":
 		return r.validateInboxAction()
@@ -253,6 +257,9 @@ func (r Request) validateChat() error {
 	if r.Output != "" && (r.Op != "download" || !filepath.IsAbs(r.Output)) {
 		return errors.New("--output requires an absolute download path")
 	}
+	if r.messagingCommand() {
+		return r.validateMessagingCommand()
+	}
 	switch r.Op {
 	case "get", "download", "reply", "forward", "edit", "react", "pin", "unpin", "delete":
 		if r.Message == 0 {
@@ -273,15 +280,10 @@ func (r Request) validateChat() error {
 			return errors.New("provide a non-empty --query")
 		}
 	case "message send", "reply", "edit":
-		if r.File == "" && strings.TrimSpace(r.Text) == "" {
-			return errors.New("provide --text or --stdin, or attach a file to send or reply")
-		}
-		if r.File != "" && (r.NoPreview || utf8.RuneCountInString(r.Text) > 1024) {
-			return errors.New("file captions allow up to 1024 characters and no --no-preview")
-		}
 		if (r.Op != "message send" && r.ReplyTo != 0) || (r.Op == "message send" && r.Message != 0) {
 			return errors.New("use --reply-to with send or --message with reply")
 		}
+		return r.validateMessageText(r.File != "")
 	case "forward":
 		if !validPeer(r.To) {
 			return errors.New("forward requires a valid --to chat")

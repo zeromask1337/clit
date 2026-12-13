@@ -242,7 +242,7 @@ func (c *Client) getRaw(ctx context.Context, p runner.Peer, id int) (tg.MessageC
 		raw, err = c.api.MessagesGetMessages(ctx, ids)
 	}
 	if err != nil {
-		return nil, err
+		return nil, messagingRPCError(err)
 	}
 	if data, ok := raw.AsModified(); ok && len(data.GetMessages()) == 1 {
 		m, ok := data.GetMessages()[0].AsNotEmpty()
@@ -305,7 +305,7 @@ func sentID(p runner.Peer, key int64, u tg.UpdatesClass) int {
 func (c *Client) sent(ctx context.Context, p runner.Peer, key int64, u tg.UpdatesClass) (int, error) {
 	id := sentID(p, key, u)
 	if err := c.apply(ctx, u); err != nil {
-		return id, err
+		return id, messagingRPCError(err)
 	}
 	if id == 0 {
 		return 0, errors.New("Telegram returned no unambiguous sent ID, inspect the chat before retrying")

@@ -84,6 +84,11 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"folder list": "", "folder create": "--title secret --folder-types groups --folder-include @Alice,-42",
 		"folder update": "--folder 3 --folder-remove @Alice --folder-skip muted,read",
 		"folder delete": "--folder 3", "chat pin": "-42", "chat unpin": "@Alice",
+		"scheduled list": "@Alice --limit 4", "scheduled send-now": "me --message 7",
+		"scheduled cancel": "me --message 7", "draft get": "@Alice",
+		"draft set": "me --text **secret** --format markdown", "draft clear": "me",
+		"bulk forward": "-123 --messages 5,6 --to @Forum --topic 8 --silent",
+		"bulk delete":  "-123 --messages 7,8 --revoke",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {

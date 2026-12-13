@@ -100,6 +100,7 @@ type Result struct {
 	PlatformResult
 	GroupsResult
 	InboxResult
+	MessagingResult
 	OK         bool      `json:"ok"`
 	Error      string    `json:"error,omitempty"`
 	Step       string    `json:"step,omitempty"`
@@ -138,6 +139,7 @@ type API interface {
 	InboxAPI
 	Directory
 	Messaging
+	MessagingAPI
 	ChatManagement
 	ForumsAPI
 	PlatformAPI
