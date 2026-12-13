@@ -19,6 +19,7 @@ import (
 type Request struct {
 	ForumsOptions
 	PlatformOptions
+	GroupsOptions
 	Op      string
 	Target  string
 	Group   string
@@ -172,6 +173,12 @@ func (r *Request) Normalize() error {
 	}
 	if r.ChannelsOptions != (ChannelsOptions{}) {
 		return errors.New("unexpected channel options")
+	}
+	if r.groupsCommand() {
+		return r.validateGroups()
+	}
+	if r.GroupsOptions != (GroupsOptions{}) {
+		return errors.New("unexpected group or invite options")
 	}
 	switch r.Op {
 	case "check", "join":

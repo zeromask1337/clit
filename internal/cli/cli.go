@@ -53,7 +53,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.StringVar(&r.Output, "output", "", "New local file path, never overwritten")
 	f.StringVar(&r.To, "to", "", "Destination chat for a forward")
 	f.StringVar(&r.From, "from", "", "Only messages from this sender")
-	f.StringVar(&r.User, "user", "", "User or bot to invite")
+	f.StringVar(&r.User, "user", "", "User or bot username or ID")
 	f.StringVar(&r.Title, "title", "", "Title for a group, channel, topic, folder or invite")
 	f.StringVar(&r.Query, "query", "", "Search text or name")
 	f.StringVar(&r.Cursor, "cursor", "", "Resume from next_cursor on the previous page")
@@ -85,6 +85,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.StringVar(&r.TopicIcon, "topic-icon", "", "Custom emoji ID, or 0 on edit to restore the fallback icon")
 	platformFlags(f, r)
 	channelFlags(f, r)
+	groupFlags(f, r)
 	h := f.BoolP("help", "h", false, "")
 	version := f.Bool("version", false, "")
 	normalized, err := normalizeArgs(f, args)
@@ -145,6 +146,8 @@ func parseInput(args []string, in io.Reader) (options, error) {
 			bad = fmt.Errorf("--%s cannot be empty", v.Name)
 		case oneOf(v.Name, "message reply-to before after topic") && v.Value.String() == "0":
 			bad = fmt.Errorf("--%s requires a positive ID", v.Name)
+		case oneOf(v.Name, "until invite-limit") && v.Value.String() == "0":
+			bad = fmt.Errorf("--%s must be positive", v.Name)
 		}
 	})
 	if bad != nil {
