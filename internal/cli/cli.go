@@ -86,6 +86,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	platformFlags(f, r)
 	channelFlags(f, r)
 	groupFlags(f, r)
+	inboxFlags(f, r)
 	h := f.BoolP("help", "h", false, "")
 	version := f.Bool("version", false, "")
 	normalized, err := normalizeArgs(f, args)
@@ -144,7 +145,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 			bad = fmt.Errorf("--%s cannot be used with %s", v.Name, name)
 		case v.Value.Type() == "string" && v.Value.String() == "":
 			bad = fmt.Errorf("--%s cannot be empty", v.Name)
-		case oneOf(v.Name, "message reply-to before after topic") && v.Value.String() == "0":
+		case oneOf(v.Name, "message reply-to before after topic folder") && v.Value.String() == "0":
 			bad = fmt.Errorf("--%s requires a positive ID", v.Name)
 		case oneOf(v.Name, "until invite-limit") && v.Value.String() == "0":
 			bad = fmt.Errorf("--%s must be positive", v.Name)

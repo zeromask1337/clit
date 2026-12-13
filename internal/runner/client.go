@@ -33,6 +33,7 @@ func ParseCursor(s string) (Cursor, error) {
 
 type DialogQuery struct {
 	Cursor           Cursor
+	Folder           int
 	Query            string
 	Unread, Archived bool
 	Limit            int
@@ -47,6 +48,8 @@ type Directory interface {
 
 type MessageQuery struct {
 	Query                       string
+	Filter                      string
+	MinDate, MaxDate            int
 	From                        Peer
 	Topic, Before, After, Limit int
 }
@@ -59,7 +62,7 @@ type Post struct {
 
 type Messaging interface {
 	Messages(context.Context, Peer, MessageQuery) ([]Message, error)
-	SearchAll(context.Context, string, int) ([]Message, error)
+	SearchAll(context.Context, GlobalSearchQuery) ([]Message, string, error)
 	Post(context.Context, Peer, Post) (int, error)
 	Edit(ctx context.Context, chat Peer, id int, text string, noPreview bool) error
 	Forward(ctx context.Context, from, to Peer, id, topic int, silent bool) (int, error)

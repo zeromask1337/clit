@@ -30,15 +30,15 @@ var sections = []section{
 	{"Discover and read", "read", []command{
 		{"me", "", "", "", "Show the signed-in user"},
 		{"resolve", "CHAT", "", "", "Look up a chat and its signed ID"},
-		{"dialogs", "", "", "query unread archived cursor limit", "List chats with unread counts and a page cursor"},
+		{"dialogs", "", "", "query unread archived folder cursor limit", "List chats with unread counts and a page cursor"},
 		{"contacts", "", "", "query offset limit", "List saved contacts without phone numbers"},
 		{"find", "", "query", "limit", "Search Telegram for users and public chats"},
 		{"members", "CHAT", "", "query offset limit", "List visible participants"},
 		{"topics", "CHAT", "", "query cursor limit", "List forum topics with a page cursor"},
 		{"history", "CHAT", "", "before after topic limit", "Read a page of messages, newest first"},
 		{"get", "CHAT", "message", "", "Fetch one message"},
-		{"search", "CHAT", "query", "from topic before limit", "Search messages in one chat"},
-		{"search-all", "", "query", "limit", "Search messages across chats"},
+		{"search", "CHAT", "", "query filter min-date max-date from topic before limit", "Search one chat by text, message type or sender"},
+		{"search-all", "", "", "query filter min-date max-date from search-type archived folder cursor limit", "Search across chats by text or message type, filtering sender and custom folder per page"},
 		{"wait", "CHAT", "", "from expect topic after", "Wait for one incoming message"},
 		{"watch", "CHAT", "", "from expect topic after limit changes", "Stream incoming messages and edits as JSON Lines until interrupted or limited. Timeout covers setup"},
 		{"invite check", "LINK", "", "", "Preview a private invitation"},
@@ -152,6 +152,16 @@ var sections = []section{
 		{"invite approve", "CHAT", "user", "confirm", "Approve one pending join request, requires --confirm"},
 		{"invite decline", "CHAT", "user", "confirm", "Dismiss one pending join request, requires --confirm"},
 	}},
+	{"Chat folders", "read", []command{
+		{"folder list", "", "", "", "List custom chat folders, their rules and signed chat IDs"},
+	}},
+	{"Organize chats", "write", []command{
+		{"folder create", "", "title", "folder-types folder-skip folder-include folder-exclude", "Create a folder with chat types or explicit chats"},
+		{"folder update", "", "folder", "title folder-types folder-skip folder-include folder-exclude folder-remove", "Change only the specified folder settings or memberships"},
+		{"folder delete", "", "folder", "confirm", "Delete a custom folder, requires --confirm to execute"},
+		{"chat pin", "CHAT", "", "", "Pin a chat in its dialog list"},
+		{"chat unpin", "CHAT", "", "", "Unpin a chat from its dialog list"},
+	}},
 }
 
 // Select the longest command path from the same catalog used for help.
@@ -192,7 +202,7 @@ func (c command) usage(f *pflag.FlagSet) string {
 		switch name {
 		case "limit", "offset":
 			flag += " N"
-		case "message", "before", "after", "topic", "reply-to":
+		case "message", "before", "after", "topic", "reply-to", "folder":
 			flag += " ID"
 		case "to", "group":
 			flag += " CHAT"

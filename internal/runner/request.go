@@ -20,6 +20,7 @@ type Request struct {
 	ForumsOptions
 	PlatformOptions
 	GroupsOptions
+	InboxOptions
 	Op      string
 	Target  string
 	Group   string
@@ -180,7 +181,12 @@ func (r *Request) Normalize() error {
 	if r.GroupsOptions != (GroupsOptions{}) {
 		return errors.New("unexpected group or invite options")
 	}
+	if err := r.validateInbox(); err != nil {
+		return err
+	}
 	switch r.Op {
+	case "folder list", "folder create", "folder update", "folder delete", "chat pin", "chat unpin":
+		return r.validateInboxAction()
 	case "check", "join":
 		if _, err := InviteHash(r.Target); err != nil {
 			return err
@@ -260,7 +266,9 @@ func (r Request) validateChat() error {
 		if _, err := ParseCursor(r.Cursor); err != nil {
 			return err
 		}
-	case "search", "search-all", "find":
+	case "search", "search-all":
+		return r.validateSearch()
+	case "find":
 		if strings.TrimSpace(r.Query) == "" {
 			return errors.New("provide a non-empty --query")
 		}

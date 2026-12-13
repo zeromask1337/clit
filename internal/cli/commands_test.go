@@ -81,6 +81,9 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"invite create": "@Forum --title secret --invite-limit 5", "invite edit": "@Forum --invite-link t.me/+secret --invite-approval on",
 		"invite revoke": "-50 --invite-link https://t.me/+secret", "invite requests": "@Forum --invite-link t.me/+secret",
 		"invite approve": "@Forum --user 42", "invite decline": "@Forum --user @Alice",
+		"folder list": "", "folder create": "--title secret --folder-types groups --folder-include @Alice,-42",
+		"folder update": "--folder 3 --folder-remove @Alice --folder-skip muted,read",
+		"folder delete": "--folder 3", "chat pin": "-42", "chat unpin": "@Alice",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {
