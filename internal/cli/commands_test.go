@@ -52,7 +52,11 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"group create": "--title secret --user @Alice", "invite join": "t.me/+secret",
 		"invite check": "t.me/+secret", "test start": "@ExampleBot --payload secret",
 		"test startgroup": "@ExampleBot --group=-50", "test send": "@ExampleBot --text secret",
-		"test press": "@ExampleBot --message 3 --button secret",
+		"test press":      "@ExampleBot --message 3 --button secret",
+		"channel inspect": "@Newsroom", "channel stats": "-1000000000090",
+		"channel create": "--title secret --channel-about secret", "supergroup create": "--title secret",
+		"channel title": "@Sandbox --title secret", "channel about": "@Newsroom --channel-about secret",
+		"channel username": "@Newsroom --channel-username secret", "channel signatures": "@Newsroom --channel-signatures profiles",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {

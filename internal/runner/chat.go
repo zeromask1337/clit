@@ -23,6 +23,9 @@ func (r Request) action() string {
 
 // Include routing details but never echo bodies, private invitations or paths.
 func (r Request) previewDetails() string {
+	if r.isChannelCommand() {
+		return r.channelPreviewDetails()
+	}
 	var details strings.Builder
 	if r.File != "" {
 		details.WriteString(" with file")

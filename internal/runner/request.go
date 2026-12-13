@@ -40,6 +40,8 @@ type Request struct {
 	Emoji                                      string
 	File, Output                               string
 	Silent, NoPreview, Remove, Confirm, Revoke bool
+
+	ChannelsOptions
 }
 
 var (
@@ -146,6 +148,12 @@ func (r *Request) Normalize() error {
 	}
 	if len(r.Query) > 4096 || len(r.Expect) > 16384 || len(r.Button) > 4096 {
 		return errors.New("query, expectation or button too long")
+	}
+	if r.isChannelCommand() {
+		return r.normalizeChannel()
+	}
+	if r.ChannelsOptions != (ChannelsOptions{}) {
+		return errors.New("unexpected channel options")
 	}
 	switch r.Op {
 	case "check", "join":
