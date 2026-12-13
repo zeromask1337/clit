@@ -40,6 +40,7 @@ type Request struct {
 	Emoji                                      string
 	File, Output                               string
 	Silent, NoPreview, Remove, Confirm, Revoke bool
+	AccountOptions
 }
 
 var (
@@ -148,6 +149,8 @@ func (r *Request) Normalize() error {
 		return errors.New("query, expectation or button too long")
 	}
 	switch r.Op {
+	case "account show", "account update", "account username", "account blocked", "account block", "account unblock", "privacy get", "privacy set", "logout":
+		return r.validateAccount()
 	case "check", "join":
 		if _, err := InviteHash(r.Target); err != nil {
 			return err

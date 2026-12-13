@@ -30,6 +30,7 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 			res.Preview = "add " + r.Target + " to " + r.Group + " + verify"
 		}
 		res.Preview += r.previewDetails()
+		res.Preview += r.accountPreview()
 		res.finish(start, nil)
 		return
 	}
@@ -43,6 +44,9 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 	}
 	var err error
 	switch r.Op {
+	case "account show", "account update", "account username", "account blocked", "account block", "account unblock", "privacy get", "privacy set", "logout":
+		res.Action = r.Op
+		err = res.account(ctx, api, r, step)
 	case "check", "join":
 		step(r.Op)
 		hash, _ := InviteHash(r.Target)

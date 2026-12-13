@@ -147,7 +147,8 @@ func (p Profile) Serve(ctx context.Context, ready func() error) error {
 	if err != nil {
 		return err
 	}
-	defer u.Close()
+	closeClient := sync.OnceFunc(func() { _ = u.Close() })
+	defer closeClient()
 	listener, err := p.listen()
 	if err != nil {
 		return err
@@ -165,7 +166,11 @@ func (p Profile) Serve(ctx context.Context, ready func() error) error {
 		case <-ctx.Done():
 		}
 	}()
-	s := server{mt.New(u), bus, make(chan struct{}, 1)}
+	api := accountSession{API: mt.New(u), profile: p, signedIn: a, shutdown: func() {
+		stop()
+		closeClient()
+	}}
+	s := server{api, bus, make(chan struct{}, 1)}
 	return s.serve(ctx, listener)
 }
 
@@ -223,6 +228,10 @@ func (p Profile) Stop(ctx context.Context) error {
 	if _, err = exchange(ctx, c, runner.Request{Op: "stop"}); err != nil {
 		return err
 	}
+	return p.waitStopped(ctx)
+}
+
+func (p Profile) waitStopped(ctx context.Context) error {
 	// Wait for the session lock to be released so an immediate restart is safe.
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -303,6 +312,9 @@ func (p Profile) Child(ctx context.Context) error {
 func (p Profile) Call(ctx context.Context, r runner.Request) (runner.Result, error) {
 	if err := r.Normalize(); err != nil {
 		return runner.Result{}, err
+	}
+	if r.Op == "logout" {
+		return p.callLogout(ctx, r)
 	}
 	if r.DryRun {
 		return runner.Execute(ctx, nil, nil, r), nil

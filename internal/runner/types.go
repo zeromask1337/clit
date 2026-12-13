@@ -120,6 +120,7 @@ type Result struct {
 	Dialogs    []Peer    `json:"dialogs,omitzero"`
 	Trace      []string  `json:"trace,omitempty"`
 	MS         int64     `json:"ms"`
+	AccountResult
 }
 
 // API methods that mutate Telegram are only called by Execute after validation
@@ -128,6 +129,7 @@ type API interface {
 	Directory
 	Messaging
 	ChatManagement
+	AccountAPI
 	Resolve(context.Context, string) (Peer, error)
 	History(context.Context, Peer, int) ([]Message, error)
 	Get(context.Context, Peer, int) (Message, error)

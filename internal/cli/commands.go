@@ -74,6 +74,19 @@ var sections = []section{
 		{"test send", "BOT", "text", "group topic expect no-wait", "Send and check a bot reply"},
 		{"test press", "BOT", "message button", "group topic expect no-wait", "Press a callback and check the response"},
 	}},
+	{"Account and privacy", "read", []command{
+		{"account show", "", "", "", "Show the signed-in user's name, username and bio"},
+		{"account blocked", "", "", "offset limit", "List blocked users and bots on the main blocklist"},
+		{"privacy get", "", "privacy-key", "", "Inspect a privacy setting and its ordered exceptions"},
+	}},
+	{"Account changes", "write", []command{
+		{"account update", "", "", "account-first-name account-last-name account-clear-last-name about account-clear-about confirm", "Change only the specified name or bio fields, requires --confirm to execute"},
+		{"account username", "", "", "username remove confirm", "Set or release the public username, requires --confirm to execute"},
+		{"account block", "USER", "", "confirm", "Block another user or bot by username or ID, requires --confirm to execute"},
+		{"account unblock", "USER", "", "confirm", "Unblock another user or bot by username or ID, requires --confirm to execute"},
+		{"privacy set", "", "privacy-key privacy-rule", "confirm", "Replace all rules for one setting, including exceptions, requires --confirm to execute"},
+		{"logout", "", "", "confirm", "Sign out this profile, stop its daemon and remove its saved login, requires --confirm to execute"},
+	}},
 }
 
 // Select the longest command path from the same catalog used for help.

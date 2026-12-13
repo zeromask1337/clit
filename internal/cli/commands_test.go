@@ -53,6 +53,12 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"invite check": "t.me/+secret", "test start": "@ExampleBot --payload secret",
 		"test startgroup": "@ExampleBot --group=-50", "test send": "@ExampleBot --text secret",
 		"test press": "@ExampleBot --message 3 --button secret",
+
+		"account show": "", "account blocked": "--offset 5 --limit 2",
+		"account update":   "--account-first-name secret --account-last-name secret --about secret",
+		"account username": "--username secret", "account block": "@Alice", "account unblock": "73",
+		"privacy get": "--privacy-key phone-number", "privacy set": "--privacy-key last-seen --privacy-rule contacts",
+		"logout": "--profile qa",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {
