@@ -56,17 +56,24 @@ func offsetPeer(id int64) tg.InputPeerClass {
 }
 
 func (c *Client) ListDialogs(ctx context.Context, q runner.DialogQuery) ([]runner.Peer, string, error) {
+	folder, err := c.folderView(ctx, q.Folder)
+	if err != nil {
+		return nil, "", err
+	}
 	cur := q.Cursor
 	req := &tg.MessagesGetDialogsRequest{OffsetPeer: offsetPeer(cur.Peer), OffsetID: cur.Message,
 		OffsetDate: cur.Date, Limit: min(q.Limit+cur.SkipPinned, 100), ExcludePinned: cur.Peer != 0}
 	if q.Archived {
 		req.SetFolderID(1)
 	}
-	if q.Unread || q.Query != "" {
+	if q.Unread || q.Query != "" || folder != nil {
 		req.Limit = 100
 	}
 	raw, err := c.api.MessagesGetDialogs(ctx, req)
 	if err != nil {
+		if folder != nil {
+			return nil, "", inboxRPCError(err)
+		}
 		return nil, "", err
 	}
 	d, ok := raw.AsModified()
@@ -77,6 +84,7 @@ func (c *Client) ListDialogs(ctx context.Context, q runner.DialogQuery) ([]runne
 	if err != nil {
 		return nil, "", err
 	}
+	contacts := folderContacts(folder, d.GetUsers())
 	dates := map[int64]int{}
 	for _, msg := range d.GetMessages() {
 		if m, ok := msg.AsNotEmpty(); ok {
@@ -101,7 +109,8 @@ func (c *Client) ListDialogs(ctx context.Context, q runner.DialogQuery) ([]runne
 			next = runner.Cursor{Peer: id, Date: dates[id], Message: v.TopMessage}
 		}
 		p, ok := found[id]
-		if !ok || (q.Unread && v.UnreadCount == 0 && !v.UnreadMark) || !matches(p, q.Query) {
+		if !ok || (q.Unread && v.UnreadCount == 0 && !v.UnreadMark) || !matches(p, q.Query) ||
+			!inFolder(folder, p, v, contacts) {
 			continue
 		}
 		p.LastDate, p.LastID, p.Unread = dates[id], v.TopMessage, v.UnreadCount
@@ -238,46 +247,4 @@ func (c *Client) Members(ctx context.Context, p runner.Peer, query string, offse
 		return nil, err
 	}
 	return peerPage(found, ids, query, offset, limit), nil
-}
-
-func (c *Client) Topics(ctx context.Context, p runner.Peer, query string, limit int) ([]runner.Topic, error) {
-	if p.Kind != "supergroup" {
-		return nil, errors.New("topics requires a supergroup")
-	}
-	req := &tg.MessagesGetForumTopicsRequest{Peer: input(p), Limit: limit}
-	if query != "" {
-		req.SetQ(query)
-	}
-	list, err := c.api.MessagesGetForumTopics(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	topics := make([]runner.Topic, 0, limit)
-	for _, item := range list.Topics {
-		if v, ok := item.(*tg.ForumTopic); ok {
-			topics = append(topics, runner.Topic{ID: v.ID, Title: v.Title, LastID: v.TopMessage, Unread: v.UnreadCount, Pinned: v.Pinned, Closed: v.Closed})
-		}
-		if len(topics) == limit {
-			break
-		}
-	}
-	return topics, nil
-}
-
-// A topic ID is also a message ID. Without this check a mistyped topic can
-// turn into an ordinary reply, potentially in another thread.
-func (c *Client) checkTopic(ctx context.Context, p runner.Peer, id int) error {
-	if id == 0 {
-		return nil
-	}
-	topics, err := c.api.MessagesGetForumTopicsByID(ctx, &tg.MessagesGetForumTopicsByIDRequest{Peer: input(p), Topics: []int{id}})
-	if err != nil {
-		return err
-	}
-	for _, raw := range topics.Topics {
-		if topic, ok := raw.(*tg.ForumTopic); ok && topic.ID == id && peerID(topic.Peer) == p.ID {
-			return nil
-		}
-	}
-	return errors.New("topic missing in selected chat")
 }

@@ -55,18 +55,24 @@ func buttons(markup tg.ReplyMarkupClass) []runner.Button {
 	return result
 }
 
+func reactionCounts(reactions tg.MessageReactions) []runner.Reaction {
+	var counts []runner.Reaction
+	for _, raw := range reactions.Results {
+		if emoji, ok := raw.Reaction.(*tg.ReactionEmoji); ok {
+			_, chosen := raw.GetChosenOrder()
+			counts = append(counts, runner.Reaction{Emoji: emoji.Emoticon, Count: raw.Count, Chosen: chosen})
+		}
+	}
+	return counts
+}
+
 func message(raw tg.MessageClass) (runner.Message, bool) {
 	switch m := raw.(type) {
 	case *tg.Message:
 		out := runner.Message{ID: m.ID, Chat: peerID(m.PeerID), From: peerID(m.FromID), Out: m.Out, Text: m.Message,
 			Date: m.Date, Pinned: m.Pinned, Buttons: buttons(m.ReplyMarkup), Edited: m.EditDate != 0}
 		out.Media, _ = media(m.Media)
-		for _, raw := range m.Reactions.Results {
-			if emoji, ok := raw.Reaction.(*tg.ReactionEmoji); ok {
-				_, chosen := raw.GetChosenOrder()
-				out.Reactions = append(out.Reactions, runner.Reaction{Emoji: emoji.Emoticon, Count: raw.Count, Chosen: chosen})
-			}
-		}
+		out.Reactions = reactionCounts(m.Reactions)
 		if m.FromID == nil && (out.Chat > 0 || m.Post) && !m.Out {
 			out.From = out.Chat
 		}
@@ -116,6 +122,17 @@ func Options(dir string, account int64, bus *runner.Events) user.Options {
 				var raw tg.MessageClass
 				edit := false
 				switch v := u.(type) {
+				case *tg.UpdateDeleteChannelMessages:
+					for _, id := range v.Messages {
+						bus.Delete(channelID(v.ChannelID), id)
+					}
+					continue
+				case *tg.UpdateMessageReactions:
+					bus.Reactions(peerID(v.Peer), v.MsgID, v.TopMsgID, reactionCounts(v.Reactions))
+					continue
+				case *tg.UpdateEncryption:
+					observeSecretRequest(bus, account, v.Chat)
+					continue
 				case *tg.UpdateNewMessage:
 					raw = v.Message
 				case *tg.UpdateNewChannelMessage:
@@ -157,6 +174,12 @@ func (c *Client) unpack(ctx context.Context, reply tg.MessagesMessagesClass, pee
 		if item.ID <= q.After || (q.Before != 0 && item.ID >= q.Before) {
 			continue
 		}
+		if (q.MinDate != 0 && item.Date <= q.MinDate) || (q.MaxDate != 0 && item.Date >= q.MaxDate) {
+			continue
+		}
+		if service, ok := raw.(*tg.MessageService); ok && q.From.ID != 0 {
+			item.From = peerID(service.FromID)
+		}
 		if q.From.ID != 0 && item.From != q.From.ID && !(q.From.Self && item.Out && item.From == 0) {
 			continue
 		}
@@ -188,16 +211,8 @@ func (c *Client) Messages(ctx context.Context, p runner.Peer, q runner.MessageQu
 		offset, add = q.After, -q.Limit
 	}
 	switch {
-	case q.Query != "":
-		req := &tg.MessagesSearchRequest{Peer: input(p), Q: q.Query, Filter: &tg.InputMessagesFilterEmpty{},
-			OffsetID: offset, Limit: q.Limit}
-		if q.Topic != 0 {
-			req.SetTopMsgID(q.Topic)
-		}
-		if q.From.ID != 0 {
-			req.SetFromID(input(q.From))
-		}
-		raw, err = c.api.MessagesSearch(ctx, req)
+	case q.Query != "" || q.Filter != "" || q.From.ID != 0:
+		raw, err = c.searchChat(ctx, p, q)
 	case q.Topic != 0:
 		raw, err = c.api.MessagesGetReplies(ctx, &tg.MessagesGetRepliesRequest{Peer: input(p), MsgID: q.Topic,
 			OffsetID: offset, AddOffset: add, MinID: q.After, Limit: q.Limit})
@@ -217,15 +232,6 @@ func (c *Client) Messages(ctx context.Context, p runner.Peer, q runner.MessageQu
 	return c.unpack(ctx, raw, p, q)
 }
 
-func (c *Client) SearchAll(ctx context.Context, query string, limit int) ([]runner.Message, error) {
-	raw, err := c.api.MessagesSearchGlobal(ctx, &tg.MessagesSearchGlobalRequest{Q: query, Filter: &tg.InputMessagesFilterEmpty{},
-		OffsetPeer: &tg.InputPeerEmpty{}, Limit: limit})
-	if err != nil {
-		return nil, err
-	}
-	return c.unpack(ctx, raw, runner.Peer{}, runner.MessageQuery{Limit: limit})
-}
-
 func (c *Client) getRaw(ctx context.Context, p runner.Peer, id int) (tg.MessageClass, error) {
 	ids := []tg.InputMessageClass{&tg.InputMessageID{ID: id}}
 	var raw tg.MessagesMessagesClass
@@ -236,7 +242,7 @@ func (c *Client) getRaw(ctx context.Context, p runner.Peer, id int) (tg.MessageC
 		raw, err = c.api.MessagesGetMessages(ctx, ids)
 	}
 	if err != nil {
-		return nil, err
+		return nil, messagingRPCError(err)
 	}
 	if data, ok := raw.AsModified(); ok && len(data.GetMessages()) == 1 {
 		m, ok := data.GetMessages()[0].AsNotEmpty()
@@ -299,7 +305,7 @@ func sentID(p runner.Peer, key int64, u tg.UpdatesClass) int {
 func (c *Client) sent(ctx context.Context, p runner.Peer, key int64, u tg.UpdatesClass) (int, error) {
 	id := sentID(p, key, u)
 	if err := c.apply(ctx, u); err != nil {
-		return id, err
+		return id, messagingRPCError(err)
 	}
 	if id == 0 {
 		return 0, errors.New("Telegram returned no unambiguous sent ID, inspect the chat before retrying")
@@ -323,8 +329,8 @@ func (c *Client) Start(ctx context.Context, p, bot runner.Peer, payload string) 
 	return sentID(p, key, result), c.apply(ctx, result)
 }
 
-func (c *Client) Send(ctx context.Context, p runner.Peer, text string, replyTo int) (int, error) {
-	return c.Post(ctx, p, runner.Post{Text: text, ReplyTo: replyTo})
+func (c *Client) Send(ctx context.Context, p runner.Peer, text string, topic int) (int, error) {
+	return c.Post(ctx, p, runner.Post{Text: text, Topic: topic})
 }
 
 func (c *Client) Press(ctx context.Context, p runner.Peer, id int, data []byte) (runner.Answer, error) {

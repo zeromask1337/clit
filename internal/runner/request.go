@@ -27,6 +27,7 @@ type Request struct {
 	Topic   int
 	Expect  string
 	Fresh   bool
+	Changes bool
 	NoWait  bool
 	DryRun  bool
 	Debug   bool
@@ -40,6 +41,15 @@ type Request struct {
 	Emoji                                      string
 	File, Output                               string
 	Silent, NoPreview, Remove, Confirm, Revoke bool
+
+	AccountOptions
+	ChannelsOptions
+	ForumsOptions
+	GroupsOptions
+	InboxOptions
+	MediaOptions
+	MessagingOptions
+	PlatformOptions
 }
 
 var (
@@ -130,13 +140,16 @@ func (r *Request) Normalize() error {
 	if r.Timeout <= 0 || r.Timeout > 5*time.Minute {
 		return errors.New("timeout must be positive and at most 5m")
 	}
-	if r.Limit < 1 || r.Limit > 100 {
+	if (r.Limit < 1 || r.Limit > 100) && !(r.Op == "watch" && r.Limit == 0) {
 		return errors.New("limit must be 1 through 100")
 	}
 	for _, id := range []int{r.Message, r.Topic, r.ReplyTo, r.Before, r.After, r.Offset} {
 		if id < 0 || id > math.MaxInt32 {
 			return errors.New("IDs and offsets must be between 0 and 2147483647")
 		}
+	}
+	if r.Changes && (r.Op != "watch" || r.From != "" || r.Topic != 0 || r.Expect != "") {
+		return errors.New("--changes requires watch without --from, --topic or --expect")
 	}
 	if r.Before != 0 && r.After != 0 {
 		return errors.New("choose --before or --after")
@@ -147,7 +160,47 @@ func (r *Request) Normalize() error {
 	if len(r.Query) > 4096 || len(r.Expect) > 16384 || len(r.Button) > 4096 {
 		return errors.New("query, expectation or button too long")
 	}
+	// Validate options shared across the wire before any feature can
+	// return early. A malformed request must not silently lose a filter,
+	// a scheduling instruction or an account change.
+	switch {
+	case r.AccountOptions != (AccountOptions{}) && !r.accountCommand():
+		return errors.New("unexpected account options")
+	case r.ChannelsOptions != (ChannelsOptions{}) && !r.isChannelCommand():
+		return errors.New("unexpected channel options")
+	case r.ForumsOptions != (ForumsOptions{}) && !r.isForum():
+		return errors.New("topic appearance options require topic create or topic edit")
+	case r.GroupsOptions != (GroupsOptions{}) && !r.groupsCommand():
+		return errors.New("unexpected group or invite options")
+	case r.PlatformOptions != (PlatformOptions{}) && !r.isPlatform():
+		return errors.New("unexpected platform options")
+	}
+	if err := r.validateInbox(); err != nil {
+		return err
+	}
+	if err := r.normalizeMessaging(); err != nil {
+		return err
+	}
+	if err := r.validateMediaOptions(); err != nil {
+		return err
+	}
+	switch {
+	case r.accountCommand():
+		return r.validateAccount()
+	case r.isChannelCommand():
+		return r.normalizeChannel()
+	case r.isForum():
+		return r.validateForum()
+	case r.groupsCommand():
+		return r.validateGroups()
+	case r.mediaCommand():
+		return r.validateMedia()
+	case r.isPlatform():
+		return r.validatePlatform()
+	}
 	switch r.Op {
+	case "folder list", "folder create", "folder update", "folder delete", "chat pin", "chat unpin":
+		return r.validateInboxAction()
 	case "check", "join":
 		if _, err := InviteHash(r.Target); err != nil {
 			return err
@@ -214,6 +267,9 @@ func (r Request) validateChat() error {
 	if r.Output != "" && (r.Op != "download" || !filepath.IsAbs(r.Output)) {
 		return errors.New("--output requires an absolute download path")
 	}
+	if r.messagingCommand() {
+		return r.validateMessagingCommand()
+	}
 	switch r.Op {
 	case "get", "download", "reply", "forward", "edit", "react", "pin", "unpin", "delete":
 		if r.Message == 0 {
@@ -221,26 +277,23 @@ func (r Request) validateChat() error {
 		}
 	}
 	switch r.Op {
-	case "me", "resolve", "contacts", "members", "topics", "history", "get", "wait",
+	case "me", "resolve", "contacts", "members", "history", "get", "wait", "watch",
 		"pin", "unpin", "read", "unread", "mute", "unmute", "archive", "unarchive", "chat join":
 	case "dialogs":
 		if _, err := ParseCursor(r.Cursor); err != nil {
 			return err
 		}
-	case "search", "search-all", "find":
+	case "search", "search-all":
+		return r.validateSearch()
+	case "find":
 		if strings.TrimSpace(r.Query) == "" {
 			return errors.New("provide a non-empty --query")
 		}
 	case "message send", "reply", "edit":
-		if r.File == "" && strings.TrimSpace(r.Text) == "" {
-			return errors.New("provide --text or --stdin, or attach a file to send or reply")
-		}
-		if r.File != "" && (r.NoPreview || utf8.RuneCountInString(r.Text) > 1024) {
-			return errors.New("file captions allow up to 1024 characters and no --no-preview")
-		}
 		if (r.Op != "message send" && r.ReplyTo != 0) || (r.Op == "message send" && r.Message != 0) {
 			return errors.New("use --reply-to with send or --message with reply")
 		}
+		return r.validateMessageText(r.File != "")
 	case "forward":
 		if !validPeer(r.To) {
 			return errors.New("forward requires a valid --to chat")

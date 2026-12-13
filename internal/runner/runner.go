@@ -55,7 +55,22 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 		err = res.test(ctx, api, events, r, step)
 	default:
 		res.Action = r.action()
-		err = res.chat(ctx, api, events, r, step)
+		switch {
+		case r.accountCommand():
+			err = res.account(ctx, api, r, step)
+		case r.isChannelCommand():
+			err = res.runChannel(ctx, api, r, step)
+		case r.isForum():
+			err = res.forum(ctx, api, r, step)
+		case r.groupsCommand():
+			err = res.groups(ctx, api, r, step)
+		case r.mediaCommand():
+			err = res.media(ctx, api, r, step)
+		case r.isPlatform():
+			err = res.platform(ctx, api, events, r, step)
+		default:
+			err = res.chat(ctx, api, events, r, step)
+		}
 	}
 	res.finish(start, err)
 	return

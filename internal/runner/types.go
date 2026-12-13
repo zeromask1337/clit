@@ -73,12 +73,15 @@ type Reaction struct {
 }
 
 type Topic struct {
-	ID     int    `json:"id"`
-	Title  string `json:"title"`
-	LastID int    `json:"last_id,omitempty"`
-	Unread int    `json:"unread,omitempty"`
-	Closed bool   `json:"closed,omitempty"`
-	Pinned bool   `json:"pinned,omitempty"`
+	ID          int    `json:"id"`
+	Title       string `json:"title"`
+	Hidden      bool   `json:"hidden,omitempty"`
+	IconColor   string `json:"icon_color,omitempty"`
+	IconEmojiID string `json:"icon_emoji_id,omitempty"`
+	LastID      int    `json:"last_id,omitempty"`
+	Unread      int    `json:"unread,omitempty"`
+	Closed      bool   `json:"closed,omitempty"`
+	Pinned      bool   `json:"pinned,omitempty"`
 }
 
 type Invite struct {
@@ -107,6 +110,7 @@ type Result struct {
 	Answer     *Answer   `json:"answer,omitempty"`
 	Invite     *Invite   `json:"invite,omitempty"`
 	Action     string    `json:"action,omitempty"`
+	Event      string    `json:"event,omitempty"`
 	Peer       *Peer     `json:"peer,omitempty"`
 	To         int64     `json:"to,omitempty"`
 	MessageID  int       `json:"message_id,omitempty"`
@@ -116,10 +120,19 @@ type Result struct {
 	NextCursor string    `json:"next_cursor,omitempty"`
 	Peers      []Peer    `json:"peers,omitzero"`
 	Topics     []Topic   `json:"topics,omitzero"`
+	TopicID    int       `json:"topic_id,omitempty"`
 	Messages   []Message `json:"messages,omitzero"`
 	Dialogs    []Peer    `json:"dialogs,omitzero"`
 	Trace      []string  `json:"trace,omitempty"`
 	MS         int64     `json:"ms"`
+
+	AccountResult
+	ChannelsResult
+	GroupsResult
+	InboxResult
+	MediaResult
+	MessagingResult
+	PlatformResult
 }
 
 // API methods that mutate Telegram are only called by Execute after validation
@@ -128,6 +141,15 @@ type API interface {
 	Directory
 	Messaging
 	ChatManagement
+	AccountAPI
+	ChannelsAPI
+	ForumsAPI
+	GroupsAPI
+	InboxAPI
+	MediaAPI
+	MessagingAPI
+	PlatformAPI
+
 	Resolve(context.Context, string) (Peer, error)
 	History(context.Context, Peer, int) ([]Message, error)
 	Get(context.Context, Peer, int) (Message, error)

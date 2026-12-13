@@ -8,6 +8,27 @@ import (
 	"testing"
 )
 
+// A parser regression must never turn a negative CLI test into an operation
+// against the developer's saved profile. Short paths also fit Unix sockets.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "__daemon" {
+		os.Exit(1)
+	}
+	home, err := os.MkdirTemp("/tmp", "clit-tests-")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("CLIT_HOME", home); err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("CLIT_PROFILE", "isolated"); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
+}
+
 func TestLoginOptions(t *testing.T) {
 	opt, err := parse([]string{"--profile", "qa", "login", "--test-app"})
 	if err != nil || opt.profile != "qa" || !opt.login.TestApp || opt.login.Phone {

@@ -21,9 +21,9 @@ import (
 
 const dialTimeout = 2 * time.Second
 
-// Prefix data operations so pre-0.2 daemons reject requests with newer
-// semantics instead of silently ignoring routing or filtering flags.
-const wirePrefix = "v2/"
+// Reject mismatched wire versions before an older daemon can silently
+// ignore options that change the meaning of a write.
+const wirePrefix = "v3/"
 
 type Status struct {
 	OK      bool   `json:"ok"`
@@ -61,6 +61,10 @@ func (s *server) handle(parent context.Context, conn net.Conn, stop context.Canc
 		stop()
 		return
 	}
+	if !strings.HasPrefix(r.Op, wirePrefix) && !r.DryRun {
+		enc.Encode(runner.Result{Error: "incompatible daemon, run clit daemon stop for this profile and retry"})
+		return
+	}
 	r.Op = strings.TrimPrefix(r.Op, wirePrefix)
 	if err := r.Normalize(); err != nil {
 		enc.Encode(runner.Result{Error: err.Error()})
@@ -68,7 +72,7 @@ func (s *server) handle(parent context.Context, conn net.Conn, stop context.Canc
 	}
 	// Concurrent mutations can make a single reply satisfy two tests. Passive
 	// listeners can coexist with a send or another listener on this profile.
-	if r.Op != "wait" {
+	if r.Op != "wait" && r.Op != "watch" {
 		select {
 		case s.busy <- struct{}{}:
 			defer func() { <-s.busy }()
@@ -81,7 +85,20 @@ func (s *server) handle(parent context.Context, conn net.Conn, stop context.Canc
 	defer cancel()
 	conn.SetDeadline(time.Now().Add(r.Timeout + time.Second))
 	// A closed caller must not leave the daemon waiting or issuing more writes.
-	go func() { var b [1]byte; conn.Read(b[:]); cancel() }()
+	// Decode can leave the encoder's trailing newline on the socket. Wait
+	// for EOF or a read error before treating the caller as disconnected.
+	go func() { io.Copy(io.Discard, conn); cancel() }()
+	if r.Op == "watch" && !r.DryRun {
+		conn.SetReadDeadline(time.Time{})
+		send := func(frame runner.Result) error {
+			conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			return enc.Encode(frame)
+		}
+		if err := runner.Watch(ctx, s.api, s.events, r, send); err != nil && ctx.Err() == nil {
+			send(runner.Result{Action: "watch", Error: err.Error()})
+		}
+		return
+	}
 	enc.Encode(runner.Execute(ctx, s.api, s.events, r))
 }
 
@@ -143,7 +160,8 @@ func (p Profile) Serve(ctx context.Context, ready func() error) error {
 	if err != nil {
 		return err
 	}
-	defer u.Close()
+	closeClient := sync.OnceFunc(func() { _ = u.Close() })
+	defer closeClient()
 	listener, err := p.listen()
 	if err != nil {
 		return err
@@ -161,7 +179,11 @@ func (p Profile) Serve(ctx context.Context, ready func() error) error {
 		case <-ctx.Done():
 		}
 	}()
-	s := server{mt.New(u), bus, make(chan struct{}, 1)}
+	api := accountSession{API: mt.New(u), profile: p, signedIn: a, shutdown: func() {
+		stop()
+		closeClient()
+	}}
+	s := server{api, bus, make(chan struct{}, 1)}
 	return s.serve(ctx, listener)
 }
 
@@ -219,6 +241,10 @@ func (p Profile) Stop(ctx context.Context) error {
 	if _, err = exchange(ctx, c, runner.Request{Op: "stop"}); err != nil {
 		return err
 	}
+	return p.waitStopped(ctx)
+}
+
+func (p Profile) waitStopped(ctx context.Context) error {
 	// Wait for the session lock to be released so an immediate restart is safe.
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -300,22 +326,16 @@ func (p Profile) Call(ctx context.Context, r runner.Request) (runner.Result, err
 	if err := r.Normalize(); err != nil {
 		return runner.Result{}, err
 	}
+	if r.Op == "logout" {
+		return p.callLogout(ctx, r)
+	}
 	if r.DryRun {
 		return runner.Execute(ctx, nil, nil, r), nil
 	}
-	if err := p.checkDir(); err != nil {
-		if os.IsNotExist(err) {
-			return runner.Result{}, errNoLogin
-		}
-		return runner.Result{}, err
+	if r.Op == "watch" {
+		return runner.Result{}, errors.New("watch requires a streaming connection")
 	}
-	c, err := p.dial(ctx)
-	if err != nil && (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT)) {
-		if err = p.Start(ctx); err != nil {
-			return runner.Result{}, err
-		}
-		c, err = p.dial(ctx)
-	}
+	c, err := p.connect(ctx)
 	if err != nil {
 		return runner.Result{}, err
 	}
@@ -325,4 +345,24 @@ func (p Profile) Call(ctx context.Context, r runner.Request) (runner.Result, err
 		result.Error = "incompatible daemon, run clit daemon stop for this profile and retry"
 	}
 	return result, err
+}
+
+func (p Profile) connect(ctx context.Context) (net.Conn, error) {
+	if err := p.checkDir(); err != nil {
+		if os.IsNotExist(err) {
+			return nil, errNoLogin
+		}
+		return nil, err
+	}
+	c, err := p.dial(ctx)
+	if err != nil && (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT)) {
+		if err = p.Start(ctx); err != nil {
+			return nil, err
+		}
+		c, err = p.dial(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }

@@ -18,7 +18,7 @@ import (
 	"github.com/spf13/pflag"
 )
 
-const Version = "0.2.0"
+const Version = "1.0.0"
 
 type options struct {
 	profile string
@@ -47,27 +47,27 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.BoolVar(&opt.login.TestApp, "test-app", false, "Use Telegram's limited sample app on real Telegram (local test build)")
 	f.StringVar(&r.Target, "chat", "", "Use this chat in place of the positional CHAT")
 	f.StringVar(&r.Group, "group", "", "Bot test group username or signed ID")
-	f.StringVar(&r.Text, "text", "", "Literal message text or file caption")
+	f.StringVar(&r.Text, "text", "", "Message text, caption or poll question (plain by default)")
 	stdin := f.Bool("stdin", false, "Read text from stdin, preserving newlines, instead of --text")
-	f.StringVar(&r.File, "file", "", "Upload a local file as a document")
+	f.StringVar(&r.File, "file", "", "Local upload path (repeat for media album)")
 	f.StringVar(&r.Output, "output", "", "New local file path, never overwritten")
 	f.StringVar(&r.To, "to", "", "Destination chat for a forward")
 	f.StringVar(&r.From, "from", "", "Only messages from this sender")
-	f.StringVar(&r.User, "user", "", "User or bot to invite")
-	f.StringVar(&r.Title, "title", "", "Name of the new group")
+	f.StringVar(&r.User, "user", "", "User or bot username or ID")
+	f.StringVar(&r.Title, "title", "", "Title for a group, channel, topic, folder or invite")
 	f.StringVar(&r.Query, "query", "", "Search text or name")
 	f.StringVar(&r.Cursor, "cursor", "", "Resume from next_cursor on the previous page")
 	f.BoolVar(&r.Unread, "unread", false, "Only dialogs with unread messages or an unread mark")
 	f.BoolVar(&r.Archived, "archived", false, "Only archived dialogs")
-	f.IntVar(&r.Offset, "offset", 0, "Skip this many contacts or members")
+	f.IntVar(&r.Offset, "offset", 0, "Skip this many entries")
 	f.IntVar(&r.Before, "before", 0, "Fetch messages older than this message ID")
 	f.IntVar(&r.After, "after", 0, "Fetch messages newer than this message ID")
 	f.IntVar(&r.ReplyTo, "reply-to", 0, "Reply to this message ID")
 	f.StringVar(&r.Emoji, "emoji", "", "Set your reaction to this emoji")
-	f.BoolVar(&r.Remove, "remove", false, "Clear your reactions")
+	f.BoolVar(&r.Remove, "remove", false, "Clear the selected setting or your reactions")
 	f.BoolVar(&r.Silent, "silent", false, "Request silent delivery")
 	f.BoolVar(&r.NoPreview, "no-preview", false, "Suppress link previews")
-	f.BoolVar(&r.Confirm, "confirm", false, "Confirm deletion or leaving a chat")
+	f.BoolVar(&r.Confirm, "confirm", false, "Confirm a destructive or privacy-sensitive action")
 	f.BoolVar(&r.Revoke, "revoke", false, "Delete for everyone, required in supergroups and channels")
 	f.StringVar(&r.Button, "button", "", "Exact callback label")
 	f.StringVar(&r.Payload, "payload", "", "Bot start payload")
@@ -75,11 +75,23 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.IntVar(&r.Topic, "topic", 0, "Forum topic ID (destination topic for forwarding)")
 	f.StringVar(&r.Expect, "expect", "", "Match a case-sensitive substring")
 	f.BoolVar(&r.NoWait, "no-wait", false, "Return after the bot action acknowledgement")
+	f.BoolVar(&r.Changes, "changes", false, "Include reaction counts and channel or supergroup deletions, without sender, topic or text filters")
 	f.BoolVar(&r.Fresh, "fresh", false, "Require a new bot membership")
 	f.BoolVar(&r.Debug, "debug", false, "Include stage timings")
 	f.BoolVar(&r.DryRun, "dry-run", false, "Validate and preview offline without a session")
 	f.DurationVar(&r.Timeout, "timeout", 10*time.Second, "Operation timeout (default 10s, maximum 5m)")
-	f.IntVar(&r.Limit, "limit", 10, "Maximum results (1–100, default 10)")
+	f.IntVar(&r.Limit, "limit", 10, "Maximum results (1–100, default 10, unlimited for watch)")
+	f.StringVar(&r.TopicColor, "topic-color", "", "Fallback icon color in hex (6FB9F0, FFD67E, CB86DB, 8EEE98, FF93B2 or FB6F5F)")
+	f.StringVar(&r.TopicIcon, "topic-icon", "", "Custom emoji ID, or 0 on edit to restore the fallback icon")
+	platformFlags(f, r)
+	channelFlags(f, r)
+	groupFlags(f, r)
+	inboxFlags(f, r)
+	f.StringVar(&r.Format, "format", "", "Text or caption format (plain, markdown or html, default plain)")
+	f.StringVar(&r.Schedule, "schedule", "", "Delivery time in RFC3339 or Unix seconds, 30 seconds to 365 days ahead")
+	f.StringVar(&r.Messages, "messages", "", "1–20 distinct message IDs separated by commas")
+	mediaFlags(f, r)
+	accountFlags(f, r)
 	h := f.BoolP("help", "h", false, "")
 	version := f.Bool("version", false, "")
 	normalized, err := normalizeArgs(f, args)
@@ -87,6 +99,9 @@ func parseInput(args []string, in io.Reader) (options, error) {
 		return opt, err
 	}
 	if err := f.ParseAll(normalized, func(flag *pflag.Flag, value string) error {
+		if flag.Name == "poll-answer" || flag.Name == "poll-choice" || flag.Changed && flag.Name == "file" {
+			return appendMediaFlag(f, r, flag.Name, value)
+		}
 		if flag.Changed {
 			return fmt.Errorf("duplicate --%s", flag.Name)
 		}
@@ -113,9 +128,10 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	if *h || len(args) == 0 {
 		r.Op = "help"
 		if len(a) > 0 {
-			opt.help = a[0]
-			if oneOf(a[0], "daemon test invite group") && len(a) > 1 {
-				opt.help += " " + a[1]
+			cmd, _, _ := lookupCommand(a)
+			opt.help = cmd.name
+			if opt.help == "" {
+				opt.help = a[0]
 			}
 		}
 		return opt, nil
@@ -123,23 +139,15 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	if len(a) == 0 {
 		return opt, errors.New("missing command, try clit --help")
 	}
-	name := a[0]
-	a = a[1:]
-	if oneOf(name, "daemon test invite group") && len(a) > 0 {
-		name, a = name+" "+a[0], a[1:]
-	}
-	var cmd command
-	var effect string
-	for _, s := range sections {
-		for _, c := range s.list {
-			if c.name == name {
-				cmd, effect = c, s.effect
-			}
-		}
-	}
+	cmd, effect, consumed := lookupCommand(a)
 	if cmd.name == "" {
 		return opt, errors.New("unknown command, try clit --help")
 	}
+	name := cmd.name
+	if name != "media album" && len(r.AlbumFiles) > 0 {
+		return opt, errors.New("duplicate --file")
+	}
+	a = a[consumed:]
 	flags := cmd.flags(effect)
 	var bad error
 	f.Visit(func(v *pflag.Flag) {
@@ -148,8 +156,10 @@ func parseInput(args []string, in io.Reader) (options, error) {
 			bad = fmt.Errorf("--%s cannot be used with %s", v.Name, name)
 		case v.Value.Type() == "string" && v.Value.String() == "":
 			bad = fmt.Errorf("--%s cannot be empty", v.Name)
-		case oneOf(v.Name, "message reply-to before after topic") && v.Value.String() == "0":
+		case oneOf(v.Name, "message reply-to before after topic folder") && v.Value.String() == "0":
 			bad = fmt.Errorf("--%s requires a positive ID", v.Name)
+		case oneOf(v.Name, "until invite-limit") && v.Value.String() == "0":
+			bad = fmt.Errorf("--%s must be positive", v.Name)
 		}
 	})
 	if bad != nil {
@@ -174,12 +184,18 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	}
 	// Keep the original bot and invitation operations distinct on the socket.
 	switch name {
+	case "watch":
+		if !f.Changed("limit") {
+			r.Limit = 0
+		} else if r.Limit == 0 {
+			return opt, errors.New("--limit must be 1 through 100")
+		}
 	case "send":
 		r.Op = "message send"
 	case "join":
 		r.Op = "chat join"
-	default:
-		r.Op = strings.TrimPrefix(strings.TrimPrefix(name, "test "), "invite ")
+	case "test start", "test startgroup", "test send", "test press", "invite check", "invite join":
+		_, r.Op, _ = strings.Cut(name, " ")
 	}
 	if *stdin {
 		if f.Changed("text") {
@@ -309,6 +325,15 @@ func Run(ctx context.Context, args []string, out io.Writer) int {
 			}
 		}
 	default:
+		if op == "watch" && !opt.request.DryRun {
+			err = p.Watch(ctx, opt.request, func(frame runner.Result) error {
+				return enc.Encode(frame)
+			})
+			if err != nil {
+				return fail(err, 1)
+			}
+			return 0
+		}
 		var result runner.Result
 		result, err = p.Call(ctx, opt.request)
 		if err == nil {

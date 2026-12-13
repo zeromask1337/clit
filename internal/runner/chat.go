@@ -23,6 +23,16 @@ func (r Request) action() string {
 
 // Include routing details but never echo bodies, private invitations or paths.
 func (r Request) previewDetails() string {
+	switch {
+	case r.accountCommand():
+		return r.accountPreview()
+	case r.isChannelCommand():
+		return r.channelPreviewDetails()
+	case r.groupsCommand():
+		return r.groupsPreview()
+	case r.isPlatform():
+		return r.platformPreview()
+	}
 	var details strings.Builder
 	if r.File != "" {
 		details.WriteString(" with file")
@@ -60,23 +70,28 @@ func (r Request) previewDetails() string {
 	if r.Revoke {
 		details.WriteString(" for everyone")
 	}
-	if r.Remove {
+	if r.Remove && r.Op == "react" {
 		details.WriteString(" remove reactions")
 	}
 	if r.Silent {
 		details.WriteString(" silently")
 	}
+	details.WriteString(r.messagingPreview())
+	details.WriteString(r.inboxPreview())
+	details.WriteString(r.mediaPreview())
 	return details.String()
 }
 
 func (res *Result) chat(ctx context.Context, api API, events *Events, r Request, step func(string)) error {
 	var err error
 	switch r.Op {
+	case "folder list", "folder create", "folder update", "folder delete", "chat pin", "chat unpin":
+		return res.inbox(ctx, api, r, step)
 	case "dialogs":
 		step("dialogs")
 		cursor, _ := ParseCursor(r.Cursor)
 		res.Dialogs, res.NextCursor, err = api.ListDialogs(ctx, DialogQuery{
-			Cursor: cursor, Query: r.Query, Unread: r.Unread, Archived: r.Archived, Limit: r.Limit,
+			Cursor: cursor, Query: r.Query, Unread: r.Unread, Archived: r.Archived, Limit: r.Limit, Folder: r.Folder,
 		})
 		return err
 	case "contacts":
@@ -88,9 +103,7 @@ func (res *Result) chat(ctx context.Context, api API, events *Events, r Request,
 		res.Peers, err = api.Find(ctx, r.Query, r.Limit)
 		return err
 	case "search-all":
-		step("search-all")
-		res.Messages, err = api.SearchAll(ctx, r.Query, r.Limit)
-		return err
+		return res.searchAll(ctx, api, r, step)
 	case "group create":
 		return res.inviteUser(ctx, api, Peer{}, r, step)
 	case "me":
@@ -103,6 +116,9 @@ func (res *Result) chat(ctx context.Context, api API, events *Events, r Request,
 		return err
 	}
 	res.Chat = peer.ID
+	if r.messagingCommand() {
+		return res.messaging(ctx, api, peer, r, step)
+	}
 	if r.Op == "me" || r.Op == "resolve" {
 		res.Peer = &peer
 		return nil
@@ -136,6 +152,11 @@ func (res *Result) chat(ctx context.Context, api API, events *Events, r Request,
 			res.Message = &item
 			return nil
 		}
+		if r.Op == "edit" && item.Media != nil && item.Media.Kind != "webpage" {
+			if err := r.validateMessageText(true); err != nil {
+				return err
+			}
+		}
 		if r.Op != "forward" && r.Topic != 0 && item.Topic != r.Topic {
 			return errors.New("reply target is outside the selected topic")
 		}
@@ -151,24 +172,16 @@ func (res *Result) chat(ctx context.Context, api API, events *Events, r Request,
 	switch r.Op {
 	case "members":
 		res.Peers, err = api.Members(ctx, peer, r.Query, r.Offset, r.Limit)
-	case "topics":
-		res.Topics, err = api.Topics(ctx, peer, r.Query, r.Limit)
 	case "search", "history":
-		res.Messages, err = api.Messages(ctx, peer, MessageQuery{Query: r.Query, From: from,
-			Before: r.Before, After: r.After, Topic: r.Topic, Limit: r.Limit})
+		res.Messages, err = api.Messages(ctx, peer, r.messageQuery(from))
 	case "wait":
 		err = res.waitIncoming(ctx, api, events, peer, from, r, step)
 	case "message send", "reply":
-		res.Sent, err = api.Post(ctx, peer, Post{Text: r.Text, File: r.File, ReplyTo: id, Topic: r.Topic, Silent: r.Silent, NoPreview: r.NoPreview})
+		return res.post(ctx, api, peer, r, id)
 	case "forward":
-		step("resolve destination")
-		to, err := api.Resolve(ctx, r.To)
+		to, err := res.forwardDestination(ctx, api, r, step)
 		if err != nil {
 			return err
-		}
-		res.To = to.ID
-		if r.Topic != 0 && to.Kind != "supergroup" {
-			return errors.New("destination topics require a supergroup")
 		}
 		step("forward")
 		res.Sent, err = api.Forward(ctx, peer, to, id, r.Topic, r.Silent)
@@ -180,14 +193,14 @@ func (res *Result) chat(ctx context.Context, api API, events *Events, r Request,
 			res.File = r.Output
 		}
 	case "edit":
-		err = api.Edit(ctx, peer, id, r.Text, r.NoPreview)
+		err = api.Edit(ctx, peer, id, r.messagePost())
 	case "react":
 		err = api.React(ctx, peer, id, r.Emoji)
 	case "pin", "unpin":
 		err = api.Pin(ctx, peer, id, r.Op == "unpin", r.Silent)
 	case "delete":
-		if (peer.Kind == "channel" || peer.Kind == "supergroup") && !r.Revoke {
-			return errors.New("channel and supergroup deletion affects everyone, use --revoke --confirm")
+		if err := checkDeleteScope(peer, r.Revoke); err != nil {
+			return err
 		}
 		err = api.Delete(ctx, peer, id, r.Revoke)
 	case "read":

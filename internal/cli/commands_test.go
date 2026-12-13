@@ -40,6 +40,7 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"topics": "@Forum", "history": "-1000000000042 --before 9 --topic 2",
 		"get": "me --message 3", "search": "@Forum --query secret --from @Alice --topic 3",
 		"search-all": "--query secret", "wait": "@Forum --after 42 --expect secret --from @Alice",
+		"watch":    "@Forum --topic 1 --expect secret --from @Alice --limit 3",
 		"send":     "me --file /no/such/secret --text secret --silent",
 		"reply":    "--chat=-12 --message 5 --text secret --no-preview",
 		"download": "@Alice --message 3 --output ./secret",
@@ -52,7 +53,55 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"group create": "--title secret --user @Alice", "invite join": "t.me/+secret",
 		"invite check": "t.me/+secret", "test start": "@ExampleBot --payload secret",
 		"test startgroup": "@ExampleBot --group=-50", "test send": "@ExampleBot --text secret",
-		"test press": "@ExampleBot --message 3 --button secret",
+		"test press":   "@ExampleBot --message 3 --button secret",
+		"forum enable": "@Forum", "forum disable": "@Forum",
+		"topic create": "-1000000000042 --title secret --topic-color 6FB9F0",
+		"topic edit":   "@Forum --topic 8 --title secret --topic-icon 0",
+		"topic close":  "@Forum --topic 8", "topic reopen": "@Forum --topic 8",
+		"topic pin": "@Forum --topic 8", "topic unpin": "@Forum --topic 8",
+		"topic hide": "@Forum --topic 1", "topic unhide": "@Forum --topic 1",
+		"topic delete": "@Forum --topic 8",
+		"story list":   "@Alice --limit 3", "story get": "@Alice --story-id 7",
+		"story pinned": "@Newsroom --cursor 9", "story archive": "--limit 5",
+		"story read": "@Alice --story-id 7", "story hide": "@Alice", "story unhide": "@Alice",
+		"story delete": "--story-id 8", "call history": "--call-missed --before 9",
+		"call info": "-1000000000090", "call participants": "@Forum --call-id 99 --cursor secret",
+		"call subscribe": "@Forum --call-id 99", "call unsubscribe": "@Forum --call-id 99",
+		"stars balance": "", "stars history": "--stars-direction outbound --cursor secret",
+		"secret requests": "--limit 5",
+		"channel inspect": "@Newsroom", "channel stats": "-1000000000090",
+		"channel create": "--title secret --channel-about secret", "supergroup create": "--title secret",
+		"channel title": "@Sandbox --title secret", "channel about": "@Newsroom --channel-about secret",
+		"channel username": "@Newsroom --channel-username secret", "channel signatures": "@Newsroom --channel-signatures profiles",
+		"group member": "-50 --user @Alice", "group members": "@Forum --group-filter admins --offset 2",
+		"group remove": "-50 --user @Alice", "group ban": "@Forum --user @Alice",
+		"group unban": "@Forum --user 42", "group restrict": "@Forum --user @Alice --rights send_media,send_polls",
+		"group unrestrict": "@Forum --user 42", "group admin grant": "@Forum --user @Alice --rights pin_messages",
+		"group admin revoke": "@Forum --user @Alice", "invite list": "@Forum --invite-revoked",
+		"invite create": "@Forum --title secret --invite-limit 5", "invite edit": "@Forum --invite-link t.me/+secret --invite-approval on",
+		"invite revoke": "-50 --invite-link https://t.me/+secret", "invite requests": "@Forum --invite-link t.me/+secret",
+		"invite approve": "@Forum --user 42", "invite decline": "@Forum --user @Alice",
+		"folder list": "", "folder create": "--title secret --folder-types groups --folder-include @Alice,-42",
+		"folder update": "--folder 3 --folder-remove @Alice --folder-skip muted,read",
+		"folder delete": "--folder 3", "chat pin": "-42", "chat unpin": "@Alice",
+		"scheduled list": "@Alice --limit 4", "scheduled send-now": "me --message 7",
+		"scheduled cancel": "me --message 7", "draft get": "@Alice",
+		"draft set": "me --text **secret** --format markdown", "draft clear": "me",
+		"bulk forward": "-123 --messages 5,6 --to @Forum --topic 8 --silent",
+		"bulk delete":  "-123 --messages 7,8 --revoke",
+		"media photo":  "me --file ./secret.jpg --text secret --media-spoiler",
+		"media voice":  "@Alice --file ./secret.ogg --reply-to 3",
+		"media album":  "-123 --file ./secret.jpg --file ./secret.png --silent",
+		"poll create":  "@Forum --topic 2 --text secret --poll-answer secret1 --poll-answer secret2",
+		"poll vote":    "@Forum --message 12 --poll-choice 2",
+		"poll results": "@Forum --message 12 --topic 2",
+		"poll stop":    "@Forum --message 12",
+
+		"account show": "", "account blocked": "--offset 5 --limit 2",
+		"account update":   "--account-first-name secret --account-last-name secret --about secret",
+		"account username": "--username secret", "account block": "@Alice", "account unblock": "73",
+		"privacy get": "--privacy-key phone-number", "privacy set": "--privacy-key last-seen --privacy-rule contacts",
+		"logout": "--profile qa",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {
@@ -69,13 +118,14 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 			}
 		}
 		args := strings.Fields(cmd.Name + " " + example + " --dry-run")
+		checkWireRequest(t, args)
 		out.Reset()
 		code := Run(t.Context(), args, &out)
 		var result struct {
 			OK      bool
 			Preview string
 		}
-		if err := json.Unmarshal(out.Bytes(), &result); code != 0 || err != nil || !result.OK || result.Preview == "" || strings.Contains(out.String(), "secret") {
+		if err := json.Unmarshal(out.Bytes(), &result); code != 0 || err != nil || !result.OK || result.Preview == "" || strings.Contains(strings.Replace(out.String(), cmd.Name, "", 1), "secret") {
 			t.Errorf("%s returned %d %s", cmd.Name, code, out.String())
 		}
 	}

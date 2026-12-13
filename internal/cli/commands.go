@@ -30,25 +30,26 @@ var sections = []section{
 	{"Discover and read", "read", []command{
 		{"me", "", "", "", "Show the signed-in user"},
 		{"resolve", "CHAT", "", "", "Look up a chat and its signed ID"},
-		{"dialogs", "", "", "query unread archived cursor limit", "List chats with unread counts and a page cursor"},
+		{"dialogs", "", "", "query unread archived folder cursor limit", "List chats with unread counts and a page cursor"},
 		{"contacts", "", "", "query offset limit", "List saved contacts without phone numbers"},
 		{"find", "", "query", "limit", "Search Telegram for users and public chats"},
 		{"members", "CHAT", "", "query offset limit", "List visible participants"},
-		{"topics", "CHAT", "", "query limit", "List forum topics"},
+		{"topics", "CHAT", "", "query cursor limit", "List forum topics with a page cursor"},
 		{"history", "CHAT", "", "before after topic limit", "Read a page of messages, newest first"},
 		{"get", "CHAT", "message", "", "Fetch one message"},
-		{"search", "CHAT", "query", "from topic before limit", "Search messages in one chat"},
-		{"search-all", "", "query", "limit", "Search messages across chats"},
+		{"search", "CHAT", "", "query filter min-date max-date from topic before limit", "Search one chat by text, message type or sender"},
+		{"search-all", "", "", "query filter min-date max-date from search-type archived folder cursor limit", "Search across chats by text or message type, filtering sender and custom folder per page"},
 		{"wait", "CHAT", "", "from expect topic after", "Wait for one incoming message"},
+		{"watch", "CHAT", "", "from expect topic after limit changes", "Stream incoming messages and edits as JSON Lines until interrupted or limited. Timeout covers setup"},
 		{"invite check", "LINK", "", "", "Preview a private invitation"},
 	}},
 	{"Files", "local-write", []command{
 		{"download", "CHAT", "message output", "", "Save a photo or document to a new file"},
 	}},
 	{"Messages", "write", []command{
-		{"send", "CHAT", "", "text stdin file reply-to topic silent no-preview", "Send text or a file with an optional caption"},
-		{"reply", "CHAT", "message", "text stdin file topic silent no-preview", "Reply to one message with text or a file"},
-		{"edit", "CHAT", "message", "text stdin no-preview", "Replace text or a caption"},
+		{"send", "CHAT", "", "text stdin file format schedule reply-to topic silent no-preview", "Send or schedule text or a file with an optional caption"},
+		{"reply", "CHAT", "message", "text stdin file format schedule topic silent no-preview", "Send or schedule a reply with text or a file"},
+		{"edit", "CHAT", "message", "text stdin format no-preview", "Replace text or a caption"},
 		{"forward", "CHAT", "message to", "topic silent", "Forward one message to another chat"},
 		{"react", "CHAT", "message", "emoji remove", "Set an emoji or remove your reactions"},
 		{"pin", "CHAT", "message", "silent", "Pin a message"},
@@ -74,6 +75,150 @@ var sections = []section{
 		{"test send", "BOT", "text", "group topic expect no-wait", "Send and check a bot reply"},
 		{"test press", "BOT", "message button", "group topic expect no-wait", "Press a callback and check the response"},
 	}},
+	{"Forums", "write", []command{
+		{"forum enable", "CHAT", "", "", "Enable topics in a supergroup"},
+		{"forum disable", "CHAT", "", "confirm", "Disable topics for the supergroup, requires --confirm to execute"},
+		{"topic create", "CHAT", "title", "topic-color topic-icon", "Create a topic and return its ID"},
+		{"topic edit", "CHAT", "topic", "title topic-icon", "Change a topic title or custom icon"},
+		{"topic close", "CHAT", "topic", "", "Close a topic to new messages"},
+		{"topic reopen", "CHAT", "topic", "", "Reopen a closed topic"},
+		{"topic pin", "CHAT", "topic", "", "Pin a topic in the forum list"},
+		{"topic unpin", "CHAT", "topic", "", "Unpin a topic from the forum list"},
+		{"topic hide", "CHAT", "topic", "", "Hide General (--topic 1)"},
+		{"topic unhide", "CHAT", "topic", "", "Show General (--topic 1)"},
+		{"topic delete", "CHAT", "topic", "confirm", "Delete a topic and its history for everyone, requires --confirm to execute"},
+	}},
+	{"Stories", "read", []command{
+		{"story list", "CHAT", "", "cursor limit", "List active stories, newest first"},
+		{"story get", "CHAT", "story-id", "", "Inspect a story without marking it read"},
+		{"story pinned", "CHAT", "", "cursor limit", "List stories pinned on a profile"},
+		{"story archive", "", "", "cursor limit", "List your own archived stories"},
+	}},
+	{"Manage stories", "write", []command{
+		{"story read", "CHAT", "story-id", "", "Mark stories read through this ID"},
+		{"story hide", "CHAT", "", "", "Hide this peer's stories from your main story bar"},
+		{"story unhide", "CHAT", "", "", "Restore this peer's stories to your main story bar"},
+		{"story delete", "", "story-id", "confirm", "Delete one of your own stories, requires --confirm to execute"},
+	}},
+	{"Calls", "read", []command{
+		{"call history", "", "", "call-missed before limit", "List private call records from service messages"},
+		{"call info", "CHAT", "", "", "Inspect the current or scheduled group call"},
+		{"call participants", "CHAT", "call-id", "cursor limit", "List visible participants in the selected group call"},
+	}},
+	{"Scheduled call reminders", "write", []command{
+		{"call subscribe", "CHAT", "call-id", "", "Notify me when the scheduled call starts"},
+		{"call unsubscribe", "CHAT", "call-id", "", "Turn off my scheduled call reminder"},
+	}},
+	{"Telegram Stars", "read", []command{
+		{"stars balance", "", "", "", "Show your Telegram Stars balance"},
+		{"stars history", "", "", "stars-direction cursor limit", "List your Telegram Stars transactions"},
+	}},
+	{"Secret chats", "read", []command{
+		{"secret requests", "", "", "limit", "List incoming request metadata observed by this running daemon"},
+	}},
+	{"Channel information", "read", []command{
+		{"channel inspect", "CHAT", "", "", "Show channel or supergroup details and available counts"},
+		{"channel stats", "CHAT", "", "", "Get channel or supergroup statistics for the reporting period"},
+	}},
+	{"Channels and supergroups", "write", []command{
+		{"channel create", "", "title", "channel-about", "Create a private broadcast channel"},
+		{"supergroup create", "", "title", "channel-about", "Create a private supergroup"},
+		{"channel title", "CHAT", "title", "", "Change the title of a channel or supergroup"},
+		{"channel about", "CHAT", "", "channel-about remove confirm", "Set a description with --channel-about or clear it with --remove --confirm"},
+		{"channel username", "CHAT", "", "channel-username remove confirm", "Set a public username with --channel-username or clear it with --remove, requires --confirm to execute"},
+		{"channel signatures", "CHAT", "channel-signatures", "confirm", "Set broadcast post signatures, requires --confirm to execute"},
+	}},
+	{"Group membership", "read", []command{
+		{"group member", "CHAT", "user", "", "Inspect one user's membership, role and permissions, including --user me"},
+		{"group members", "CHAT", "", "group-filter query offset limit", "List group members, admins, bots, bans or restrictions"},
+	}},
+	{"Group moderation", "write", []command{
+		{"group remove", "CHAT", "user", "confirm", "Remove a basic group member without deleting history, requires --confirm"},
+		{"group ban", "CHAT", "user", "until confirm", "Ban a user from a supergroup, requires --confirm"},
+		{"group unban", "CHAT", "user", "confirm", "Lift a supergroup ban without adding the user, requires --confirm"},
+		{"group restrict", "CHAT", "user rights", "until confirm", groupRestrictHelp},
+		{"group unrestrict", "CHAT", "user", "confirm", "Clear individual restrictions on a supergroup member, requires --confirm"},
+		{"group admin grant", "CHAT", "user rights", "confirm", groupAdminGrantHelp},
+		{"group admin revoke", "CHAT", "user", "confirm", "Remove admin rights from one user, requires --confirm"},
+	}},
+	{"Invitations and join requests", "read", []command{
+		{"invite list", "CHAT", "", "invite-revoked cursor limit", "List your exported links, including private URLs"},
+		{"invite requests", "CHAT", "", "invite-link query cursor limit", "List pending requests, optionally by link or search text"},
+	}},
+	{"Manage invitations", "write", []command{
+		{"invite create", "CHAT", "", "title until invite-limit invite-approval confirm", "Create a new private link, requires --confirm"},
+		{"invite edit", "CHAT", "invite-link", "title until invite-limit invite-approval confirm", "Update the specified link settings, requires --confirm"},
+		{"invite revoke", "CHAT", "invite-link", "confirm", "Revoke a link, Telegram may replace a permanent link, requires --confirm"},
+		{"invite approve", "CHAT", "user", "confirm", "Approve one pending join request, requires --confirm"},
+		{"invite decline", "CHAT", "user", "confirm", "Dismiss one pending join request, requires --confirm"},
+	}},
+	{"Chat folders", "read", []command{
+		{"folder list", "", "", "", "List custom chat folders, their rules and signed chat IDs"},
+	}},
+	{"Organize chats", "write", []command{
+		{"folder create", "", "title", "folder-types folder-skip folder-include folder-exclude", "Create a folder with chat types or explicit chats"},
+		{"folder update", "", "folder", "title folder-types folder-skip folder-include folder-exclude folder-remove", "Change only the specified folder settings or memberships"},
+		{"folder delete", "", "folder", "confirm", "Delete a custom folder, requires --confirm to execute"},
+		{"chat pin", "CHAT", "", "", "Pin a chat in its dialog list"},
+		{"chat unpin", "CHAT", "", "", "Unpin a chat from its dialog list"},
+	}},
+	{"Scheduled messages and drafts", "read", []command{
+		{"scheduled list", "CHAT", "", "limit", "List queued messages and their scheduled IDs"},
+		{"draft get", "CHAT", "", "", "Read the chat draft"},
+	}},
+	{"Manage scheduled messages and drafts", "write", []command{
+		{"scheduled send-now", "CHAT", "message", "", "Immediately send a queued message by scheduled ID"},
+		{"scheduled cancel", "CHAT", "message", "confirm", "Cancel a queued message by scheduled ID, requires --confirm to execute"},
+		{"draft set", "CHAT", "", "text stdin format no-preview", "Replace the chat draft with --text or --stdin"},
+		{"draft clear", "CHAT", "", "confirm", "Clear the chat draft, requires --confirm to execute"},
+	}},
+	{"Bulk messages", "write", []command{
+		{"bulk forward", "CHAT", "messages to", "topic silent", "Forward specific messages in order to another chat"},
+		{"bulk delete", "CHAT", "messages", "revoke confirm", "Delete specific messages, requires --confirm to execute"},
+	}},
+	{"Media", "write", []command{
+		{"media photo", "CHAT", "file", "text stdin reply-to topic silent media-spoiler", "Send a JPEG or PNG as a photo"},
+		{"media voice", "CHAT", "file", "text stdin reply-to topic silent", "Send an Ogg Opus recording as a voice note"},
+		{"media album", "CHAT", "file", "text stdin reply-to topic silent media-spoiler", "Send 2–10 photos as one album, repeating --file in order"},
+	}},
+	{"Polls", "write", []command{
+		{"poll create", "CHAT", "poll-answer", "text stdin poll-multiple poll-public reply-to topic silent", "Ask a question with --text or --stdin and repeat --poll-answer for each answer"},
+		{"poll vote", "CHAT", "message poll-choice", "topic", "Vote by answer number from poll results, starting at 1"},
+		{"poll stop", "CHAT", "message", "topic confirm", "Permanently close a poll, requires --confirm to execute"},
+	}},
+	{"Poll results", "read", []command{
+		{"poll results", "CHAT", "message", "topic", "Show numbered answers and visible vote counts"},
+	}},
+	{"Account and privacy", "read", []command{
+		{"account show", "", "", "", "Show the signed-in user's name, username and bio"},
+		{"account blocked", "", "", "offset limit", "List blocked users and bots on the main blocklist"},
+		{"privacy get", "", "privacy-key", "", "Inspect a privacy setting and its ordered exceptions"},
+	}},
+	{"Account changes", "write", []command{
+		{"account update", "", "", "account-first-name account-last-name account-clear-last-name about account-clear-about confirm", "Change only the specified name or bio fields, requires --confirm to execute"},
+		{"account username", "", "", "username remove confirm", "Set or release the public username, requires --confirm to execute"},
+		{"account block", "USER", "", "confirm", "Block another user or bot by username or ID, requires --confirm to execute"},
+		{"account unblock", "USER", "", "confirm", "Unblock another user or bot by username or ID, requires --confirm to execute"},
+		{"privacy set", "", "privacy-key privacy-rule", "confirm", "Replace all rules for one setting, including exceptions, requires --confirm to execute"},
+		{"logout", "", "", "confirm", "Sign out this profile, stop its daemon and remove its saved login, requires --confirm to execute"},
+	}},
+}
+
+// Select the longest command path from the same catalog used for help.
+// A positional target following the command is never part of its name.
+func lookupCommand(args []string) (command, string, int) {
+	var match command
+	var effect string
+	var consumed int
+	for _, s := range sections {
+		for _, c := range s.list {
+			words := strings.Count(c.name, " ") + 1
+			if words > consumed && words <= len(args) && strings.Join(args[:words], " ") == c.name {
+				match, effect, consumed = c, s.effect, words
+			}
+		}
+	}
+	return match, effect, consumed
 }
 
 func (c command) flags(effect string) string {
@@ -95,9 +240,9 @@ func (c command) usage(f *pflag.FlagSet) string {
 	for _, name := range strings.Fields(c.required + " " + c.optional) {
 		flag := "--" + name
 		switch name {
-		case "limit", "offset":
+		case "limit", "offset", "poll-choice":
 			flag += " N"
-		case "message", "before", "after", "topic", "reply-to":
+		case "message", "before", "after", "topic", "reply-to", "folder":
 			flag += " ID"
 		case "to", "group":
 			flag += " CHAT"
@@ -105,7 +250,7 @@ func (c command) usage(f *pflag.FlagSet) string {
 			flag += " PEER"
 		case "file", "output":
 			flag += " PATH"
-		case "query", "expect":
+		case "query", "expect", "poll-answer":
 			flag += " TEXT"
 		default:
 			if f.Lookup(name).Value.Type() != "bool" {
@@ -143,8 +288,8 @@ work as --chat=-100… or after --. BOT accepts @username or a user ID.
 Starts also accept t.me links. Only bot tests wait for a reply automatically.
 
 Use --profile NAME to select an account (CLIT_PROFILE or default).
-Data commands print one JSON result and accept --dry-run (offline), --timeout 10s
-(up to 5m) and --debug. Run clit COMMAND --help for flag details.
+Data commands print one JSON result. Watch streams JSON Lines. Use --dry-run
+(offline), --timeout 10s (up to 5m) and --debug. Run clit COMMAND --help for details.
 
   clit dialogs --unread --limit 5
   clit send me --text "Remember this" --dry-run

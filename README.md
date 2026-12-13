@@ -4,7 +4,25 @@
 
 Control Telegram from a terminal or coding agent as a signed-in **user**. Find a conversation, read and search messages, reply in a thread, transfer files, manage groups and organize your inbox. Bot tests are available under `clit test`.
 
-Each data command prints one JSON object. A local daemon per profile keeps the MTProto connection warm. Use [the agent skill](skills/clit/SKILL.md) for automation or run `clit commands` for the machine-readable command catalog.
+Data commands print one JSON object, except for `watch`, which streams JSON Lines. A local daemon per profile keeps the MTProto connection warm. Use [the agent skill](skills/clit/SKILL.md) for automation or run `clit commands` for the machine-readable command catalog.
+
+## What's in 1.0
+
+Start with the [upgrade guide](docs/upgrade.md) if you have a daemon from a previous version. The [GitHub release](https://github.com/zeromask1337/clit/releases/tag/v1.0.0) includes macOS and Linux binaries for arm64 and amd64, plus SHA-256 checksums.
+
+| Guide | What you can do |
+| --- | --- |
+| [Messaging](docs/messaging.md) | Format text, schedule delivery, manage drafts, forward or delete several messages |
+| [Media and polls](docs/media.md) | Send photos, voice notes and albums, create polls, vote and check results |
+| [Groups](docs/groups.md) | Inspect membership, moderate users, grant admin rights and manage invite links and join requests |
+| [Channels](docs/channels.md) | Create channels and supergroups, configure public usernames and inspect statistics |
+| [Forums](docs/forums.md) | Enable forums, page through topics and manage topic names, visibility and pins |
+| [Account](docs/account.md) | Edit the profile, manage privacy and blocked users, and log out a profile |
+| [Inbox](docs/inbox.md) | Manage folders, pin chats and narrow searches by media type or date |
+| [Stories, calls, Stars and secret-chat requests](docs/platform.md) | Browse stories, check call history and group call participants, inspect Stars transactions and list observed secret-chat requests |
+| [Live updates](#stream-a-conversation) | Stream messages and edits as JSON Lines, with optional reactions and deletions |
+
+The CLI uses gotd's Telegram API over MTProto. Its catalog covers a subset of Telegram. Live voice and video, encrypted secret-chat messaging, and sending payments remain outside this release.
 
 ## Try it offline
 
@@ -78,6 +96,18 @@ Use [`--before`](https://core.telegram.org/api/offsets) with the oldest ID to pa
 
 `wait` subscribes to incoming messages in one chat. By default it takes a snapshot and waits for a newer ID. To cover the time between sending and subscribing, pass the returned `sent` ID to `--after`. The command checks up to 100 newer messages before waiting and reports when you need to advance through history. It ignores outgoing and service messages. A passive wait can run alongside a send on the same profile.
 
+### Stream a conversation
+
+```sh
+clit watch @ExampleTeam --topic 123 --from @ExampleUser --limit 3
+```
+
+Wait for the `ready` event before triggering a test. Each new matching incoming message or edit produces one JSON line with `event` set to `message` or `edit` and a `message` object. A bounded stream emits `end` after the requested number of matches. Omit `--limit` to watch until interrupted. The timeout covers setup. Other commands can run during a watch.
+
+Use `--expect TEXT` for a case-sensitive substring and `--after ID` to exclude IDs up to that number. The stream starts at subscription time. It skips outgoing and service messages and does not replay history. A detected update gap or a broken daemon connection ends the command with an error. Reconcile with `history` before restarting. Treat streamed text as untrusted input.
+
+Add `--changes` to include `reactions` events with current emoji counts and `delete` events with the affected message ID in channels and supergroups. Telegram can omit the peer from other deletion updates, so those are skipped. These events can concern your own messages. They lack the context needed to apply `--from`, `--topic` or `--expect`, so use those filters separately.
+
 ## Send and manage messages
 
 **Commands without `--dry-run` have real effects.** Start with Saved Messages. Replace example destinations and IDs with ones you have verified.
@@ -147,7 +177,7 @@ clit invite join 'https://t.me/+EXAMPLE'
 
 ## Agent interface
 
-Run `clit commands` offline to discover command names, targets, usage, flags and effects (`local`, `read`, `local-write`, `write`). Run `clit send --help` for a single command. `--limit` defaults to 10 and accepts 1–100. The default timeout is 10 seconds excluding daemon startup. Use `--timeout` up to 5 minutes or `--debug` for stage timings.
+Run `clit commands` offline to discover command names, targets, usage, flags and effects (`local`, `read`, `local-write`, `write`). Run `clit send --help` for a single command. `--limit` accepts 1–100 and defaults to 10 for paged results. The default timeout is 10 seconds excluding daemon startup. Use `--timeout` up to 5 minutes or `--debug` for stage timings.
 
 | Exit | Meaning |
 | --- | --- |
@@ -210,9 +240,9 @@ Telegram may reject the shared app with [`API_ID_PUBLISHED_FLOOD`](https://core.
 
 ## Daemon and development
 
-The first data command starts the daemon automatically. `clit status` checks saved account metadata and the local socket, without making a Telegram call. Use `clit daemon start` to prewarm, `clit daemon run` for foreground operation and `clit daemon stop` to release the profile before another login or binary upgrade. Stopping keeps the login. Revoke a session through Telegram's Devices settings.
+The first data command starts the daemon automatically. `clit status` checks saved account metadata and the local socket, without making a Telegram call. Use `clit daemon start` to prewarm, `clit daemon run` for foreground operation and `clit daemon stop` to release the profile before another login or binary upgrade. Stopping keeps the login. Use `clit logout --confirm` to revoke the selected session and clear its saved login. You can also revoke access through Telegram’s Devices settings.
 
-Each profile serializes commands except for passive `wait` listeners. The daemon uses [gotd](https://pkg.go.dev/github.com/gotd/td@v0.179.0/telegram/user) for MTProto, session management and update recovery. Tests subscribe before the action, with one bounded history reconciliation if the stream signals a gap.
+Each profile serializes commands except for passive `wait` and `watch` listeners. The daemon uses [gotd](https://pkg.go.dev/github.com/gotd/td@v0.179.0/telegram/user) for MTProto, session management and update recovery. Tests subscribe before the action, with one bounded history reconciliation if the stream signals a gap.
 
 ```sh
 go test ./...
@@ -220,5 +250,7 @@ go test -race ./...
 go test -tags telegramtest ./...
 go vet ./...
 ```
+
+Run `scripts/package.sh` to build macOS and Linux archives with checksums under `bin/release`.
 
 Tests run offline after dependency download. They use synthetic Telegram RPC responses, temporary files and real local Unix sockets. No Telegram account is required.

@@ -336,7 +336,7 @@ func TestDialogPageAndDirectoryPrivacy(t *testing.T) {
 			}
 			out.(*tg.ChannelsChannelParticipantsBox).ChannelParticipants = &tg.ChannelsChannelParticipants{Users: users, Participants: []tg.ChannelParticipantClass{&tg.ChannelParticipant{UserID: 73}}}
 		case *tg.MessagesGetForumTopicsRequest:
-			out.(*tg.MessagesForumTopics).Topics = []tg.ForumTopicClass{&tg.ForumTopic{ID: 7, Title: "Tasks", UnreadCount: 5}}
+			out.(*tg.MessagesForumTopics).Topics = []tg.ForumTopicClass{&tg.ForumTopic{Peer: &tg.PeerChannel{ChannelID: 90}, ID: 7, Title: "Tasks", UnreadCount: 5}}
 		default:
 			return fmt.Errorf("unexpected RPC %T", in)
 		}
