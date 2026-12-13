@@ -54,7 +54,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.StringVar(&r.To, "to", "", "Destination chat for a forward")
 	f.StringVar(&r.From, "from", "", "Only messages from this sender")
 	f.StringVar(&r.User, "user", "", "User or bot to invite")
-	f.StringVar(&r.Title, "title", "", "Name of the new group")
+	f.StringVar(&r.Title, "title", "", "Group or folder name (up to 12 characters for folders)")
 	f.StringVar(&r.Query, "query", "", "Search text or name")
 	f.StringVar(&r.Cursor, "cursor", "", "Resume from next_cursor on the previous page")
 	f.BoolVar(&r.Unread, "unread", false, "Only dialogs with unread messages or an unread mark")
@@ -80,6 +80,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.BoolVar(&r.DryRun, "dry-run", false, "Validate and preview offline without a session")
 	f.DurationVar(&r.Timeout, "timeout", 10*time.Second, "Operation timeout (default 10s, maximum 5m)")
 	f.IntVar(&r.Limit, "limit", 10, "Maximum results (1–100, default 10)")
+	inboxFlags(f, r)
 	h := f.BoolP("help", "h", false, "")
 	version := f.Bool("version", false, "")
 	normalized, err := normalizeArgs(f, args)
@@ -138,7 +139,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 			bad = fmt.Errorf("--%s cannot be used with %s", v.Name, name)
 		case v.Value.Type() == "string" && v.Value.String() == "":
 			bad = fmt.Errorf("--%s cannot be empty", v.Name)
-		case oneOf(v.Name, "message reply-to before after topic") && v.Value.String() == "0":
+		case oneOf(v.Name, "message reply-to before after topic folder") && v.Value.String() == "0":
 			bad = fmt.Errorf("--%s requires a positive ID", v.Name)
 		}
 	})

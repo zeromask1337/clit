@@ -52,7 +52,10 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"group create": "--title secret --user @Alice", "invite join": "t.me/+secret",
 		"invite check": "t.me/+secret", "test start": "@ExampleBot --payload secret",
 		"test startgroup": "@ExampleBot --group=-50", "test send": "@ExampleBot --text secret",
-		"test press": "@ExampleBot --message 3 --button secret",
+		"test press":  "@ExampleBot --message 3 --button secret",
+		"folder list": "", "folder create": "--title secret --folder-types groups --folder-include @Alice,-42",
+		"folder update": "--folder 3 --folder-remove @Alice --folder-skip muted,read",
+		"folder delete": "--folder 3", "chat pin": "-42", "chat unpin": "@Alice",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {

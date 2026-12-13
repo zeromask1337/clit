@@ -56,17 +56,24 @@ func offsetPeer(id int64) tg.InputPeerClass {
 }
 
 func (c *Client) ListDialogs(ctx context.Context, q runner.DialogQuery) ([]runner.Peer, string, error) {
+	folder, err := c.folderView(ctx, q.Folder)
+	if err != nil {
+		return nil, "", err
+	}
 	cur := q.Cursor
 	req := &tg.MessagesGetDialogsRequest{OffsetPeer: offsetPeer(cur.Peer), OffsetID: cur.Message,
 		OffsetDate: cur.Date, Limit: min(q.Limit+cur.SkipPinned, 100), ExcludePinned: cur.Peer != 0}
 	if q.Archived {
 		req.SetFolderID(1)
 	}
-	if q.Unread || q.Query != "" {
+	if q.Unread || q.Query != "" || folder != nil {
 		req.Limit = 100
 	}
 	raw, err := c.api.MessagesGetDialogs(ctx, req)
 	if err != nil {
+		if folder != nil {
+			return nil, "", inboxRPCError(err)
+		}
 		return nil, "", err
 	}
 	d, ok := raw.AsModified()
@@ -77,6 +84,7 @@ func (c *Client) ListDialogs(ctx context.Context, q runner.DialogQuery) ([]runne
 	if err != nil {
 		return nil, "", err
 	}
+	contacts := folderContacts(folder, d.GetUsers())
 	dates := map[int64]int{}
 	for _, msg := range d.GetMessages() {
 		if m, ok := msg.AsNotEmpty(); ok {
@@ -101,7 +109,8 @@ func (c *Client) ListDialogs(ctx context.Context, q runner.DialogQuery) ([]runne
 			next = runner.Cursor{Peer: id, Date: dates[id], Message: v.TopMessage}
 		}
 		p, ok := found[id]
-		if !ok || (q.Unread && v.UnreadCount == 0 && !v.UnreadMark) || !matches(p, q.Query) {
+		if !ok || (q.Unread && v.UnreadCount == 0 && !v.UnreadMark) || !matches(p, q.Query) ||
+			!inFolder(folder, p, v, contacts) {
 			continue
 		}
 		p.LastDate, p.LastID, p.Unread = dates[id], v.TopMessage, v.UnreadCount

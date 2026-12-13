@@ -66,17 +66,19 @@ func (r Request) previewDetails() string {
 	if r.Silent {
 		details.WriteString(" silently")
 	}
-	return details.String()
+	return details.String() + r.inboxPreview()
 }
 
 func (res *Result) chat(ctx context.Context, api API, events *Events, r Request, step func(string)) error {
 	var err error
 	switch r.Op {
+	case "folder list", "folder create", "folder update", "folder delete", "chat pin", "chat unpin":
+		return res.inbox(ctx, api, r, step)
 	case "dialogs":
 		step("dialogs")
 		cursor, _ := ParseCursor(r.Cursor)
 		res.Dialogs, res.NextCursor, err = api.ListDialogs(ctx, DialogQuery{
-			Cursor: cursor, Query: r.Query, Unread: r.Unread, Archived: r.Archived, Limit: r.Limit,
+			Cursor: cursor, Query: r.Query, Unread: r.Unread, Archived: r.Archived, Limit: r.Limit, Folder: r.Folder,
 		})
 		return err
 	case "contacts":
@@ -88,9 +90,7 @@ func (res *Result) chat(ctx context.Context, api API, events *Events, r Request,
 		res.Peers, err = api.Find(ctx, r.Query, r.Limit)
 		return err
 	case "search-all":
-		step("search-all")
-		res.Messages, err = api.SearchAll(ctx, r.Query, r.Limit)
-		return err
+		return res.searchAll(ctx, api, r, step)
 	case "group create":
 		return res.inviteUser(ctx, api, Peer{}, r, step)
 	case "me":
@@ -154,8 +154,7 @@ func (res *Result) chat(ctx context.Context, api API, events *Events, r Request,
 	case "topics":
 		res.Topics, err = api.Topics(ctx, peer, r.Query, r.Limit)
 	case "search", "history":
-		res.Messages, err = api.Messages(ctx, peer, MessageQuery{Query: r.Query, From: from,
-			Before: r.Before, After: r.After, Topic: r.Topic, Limit: r.Limit})
+		res.Messages, err = api.Messages(ctx, peer, r.messageQuery(from))
 	case "wait":
 		err = res.waitIncoming(ctx, api, events, peer, from, r, step)
 	case "message send", "reply":

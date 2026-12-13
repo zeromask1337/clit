@@ -157,6 +157,12 @@ func (c *Client) unpack(ctx context.Context, reply tg.MessagesMessagesClass, pee
 		if item.ID <= q.After || (q.Before != 0 && item.ID >= q.Before) {
 			continue
 		}
+		if (q.MinDate != 0 && item.Date <= q.MinDate) || (q.MaxDate != 0 && item.Date >= q.MaxDate) {
+			continue
+		}
+		if service, ok := raw.(*tg.MessageService); ok && q.From.ID != 0 {
+			item.From = peerID(service.FromID)
+		}
 		if q.From.ID != 0 && item.From != q.From.ID && !(q.From.Self && item.Out && item.From == 0) {
 			continue
 		}
@@ -188,16 +194,8 @@ func (c *Client) Messages(ctx context.Context, p runner.Peer, q runner.MessageQu
 		offset, add = q.After, -q.Limit
 	}
 	switch {
-	case q.Query != "":
-		req := &tg.MessagesSearchRequest{Peer: input(p), Q: q.Query, Filter: &tg.InputMessagesFilterEmpty{},
-			OffsetID: offset, Limit: q.Limit}
-		if q.Topic != 0 {
-			req.SetTopMsgID(q.Topic)
-		}
-		if q.From.ID != 0 {
-			req.SetFromID(input(q.From))
-		}
-		raw, err = c.api.MessagesSearch(ctx, req)
+	case q.Query != "" || q.Filter != "" || q.From.ID != 0:
+		raw, err = c.searchChat(ctx, p, q)
 	case q.Topic != 0:
 		raw, err = c.api.MessagesGetReplies(ctx, &tg.MessagesGetRepliesRequest{Peer: input(p), MsgID: q.Topic,
 			OffsetID: offset, AddOffset: add, MinID: q.After, Limit: q.Limit})
@@ -215,15 +213,6 @@ func (c *Client) Messages(ctx context.Context, p runner.Peer, q runner.MessageQu
 		}
 	}
 	return c.unpack(ctx, raw, p, q)
-}
-
-func (c *Client) SearchAll(ctx context.Context, query string, limit int) ([]runner.Message, error) {
-	raw, err := c.api.MessagesSearchGlobal(ctx, &tg.MessagesSearchGlobalRequest{Q: query, Filter: &tg.InputMessagesFilterEmpty{},
-		OffsetPeer: &tg.InputPeerEmpty{}, Limit: limit})
-	if err != nil {
-		return nil, err
-	}
-	return c.unpack(ctx, raw, runner.Peer{}, runner.MessageQuery{Limit: limit})
 }
 
 func (c *Client) getRaw(ctx context.Context, p runner.Peer, id int) (tg.MessageClass, error) {

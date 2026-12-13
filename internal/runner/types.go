@@ -94,6 +94,7 @@ type Answer struct {
 }
 
 type Result struct {
+	InboxResult
 	OK         bool      `json:"ok"`
 	Error      string    `json:"error,omitempty"`
 	Step       string    `json:"step,omitempty"`
@@ -125,6 +126,7 @@ type Result struct {
 // API methods that mutate Telegram are only called by Execute after validation
 // and preview checks. A failed operation may still have changed server state.
 type API interface {
+	InboxAPI
 	Directory
 	Messaging
 	ChatManagement
