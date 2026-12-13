@@ -77,14 +77,14 @@ type mockAPI struct {
 	canceled chan struct{}
 }
 
-func (m mockAPI) Dialogs(ctx context.Context, limit int) ([]runner.Peer, error) {
-	if limit == 9 {
+func (m mockAPI) ListDialogs(ctx context.Context, q runner.DialogQuery) ([]runner.Peer, string, error) {
+	if q.Limit == 9 {
 		close(m.entered)
 		<-ctx.Done()
 		close(m.canceled)
-		return nil, ctx.Err()
+		return nil, "", ctx.Err()
 	}
-	return []runner.Peer{{Name: "QA", ID: 42, Kind: "bot", Hash: 876543}}, nil
+	return []runner.Peer{{Name: "QA", ID: 42, Kind: "bot", Hash: 876543}}, "", nil
 }
 
 func TestLiveUnixSocket(t *testing.T) {
@@ -164,5 +164,86 @@ func TestLiveUnixSocket(t *testing.T) {
 	st, err = p.Status(ctx)
 	if err != nil || st.Running || st.Account != 777 {
 		t.Fatal(st, err)
+	}
+}
+
+type listeningAPI struct {
+	runner.API
+	bus   *runner.Events
+	ready chan struct{}
+}
+
+func (l listeningAPI) Resolve(_ context.Context, target string) (runner.Peer, error) {
+	if target == "@Alice" {
+		return runner.Peer{Kind: "user", ID: 77}, nil
+	}
+	return runner.Peer{Kind: "supergroup", ID: -1000000000050}, nil
+}
+
+func (l listeningAPI) History(_ context.Context, chat runner.Peer, limit int) ([]runner.Message, error) {
+	close(l.ready)
+	return []runner.Message{{ID: 7, Chat: chat.ID}}, nil
+}
+
+func (l listeningAPI) Post(_ context.Context, chat runner.Peer, post runner.Post) (int, error) {
+	good := runner.Message{Chat: chat.ID, ID: 9, From: 77, Text: "ready", Topic: 12}
+	for _, change := range []func(*runner.Message){
+		func(m *runner.Message) { m.From = 55 }, func(m *runner.Message) { m.ID = 6 },
+		func(m *runner.Message) { m.Out = true }, func(m *runner.Message) { m.Chat = 55 },
+		func(m *runner.Message) { m.Topic = 13 }, func(m *runner.Message) { m.Text = "other" },
+	} {
+		m := good
+		change(&m)
+		l.bus.Publish(m)
+	}
+	good.ID = 10
+	l.bus.Publish(good)
+	return 8, nil
+}
+
+func TestWaitDoesNotBlockSending(t *testing.T) {
+	p := tempProfile(t)
+	lock, err := p.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	listener, err := p.listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := listeningAPI{bus: new(runner.Events), ready: make(chan struct{})}
+	s := server{api, api.bus, make(chan struct{}, 1)}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	stopped := make(chan error, 1)
+	go func() { stopped <- s.serve(ctx, listener) }()
+	defer func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Error(err)
+		}
+	}()
+	r := runner.Request{Op: "wait", Target: "@Forum", From: "@Alice", Expect: "ready", Topic: 12, Timeout: 3 * time.Second, Limit: 1}
+	type response struct {
+		result runner.Result
+		err    error
+	}
+	done := make(chan response, 1)
+	go func() {
+		res, err := p.Call(ctx, r)
+		done <- response{res, err}
+	}()
+	select {
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	case <-api.ready:
+	}
+	sent, err := p.Call(ctx, runner.Request{Op: "message send", Target: "@Forum", Text: "go", Timeout: time.Second, Limit: 1})
+	if err != nil || !sent.OK || sent.Sent != 8 {
+		t.Fatal(sent, err)
+	}
+	resp := <-done
+	if resp.err != nil || !resp.result.OK || resp.result.Message == nil || resp.result.Message.ID != 10 {
+		t.Fatal(resp)
 	}
 }

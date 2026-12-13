@@ -7,11 +7,21 @@ import (
 )
 
 type Peer struct {
-	ID       int64  `json:"id"`
-	Kind     string `json:"kind"` // user, bot, group, supergroup or channel
-	Name     string `json:"name,omitempty"`
-	Username string `json:"username,omitempty"`
-	Hash     int64  `json:"-"`
+	ID         int64  `json:"id"`
+	Kind       string `json:"kind"` // user, bot, group, supergroup or channel
+	Name       string `json:"name,omitempty"`
+	Username   string `json:"username,omitempty"`
+	Hash       int64  `json:"-"`
+	Self       bool   `json:"self,omitempty"`
+	Forum      bool   `json:"forum,omitempty"`
+	LastID     int    `json:"last_id,omitempty"`
+	LastDate   int    `json:"last_date,omitempty"`
+	Unread     int    `json:"unread,omitempty"`
+	UnreadMark bool   `json:"unread_mark,omitempty"`
+	Mentions   int    `json:"mentions,omitempty"`
+	Pinned     bool   `json:"pinned,omitempty"`
+	Archived   bool   `json:"archived,omitempty"`
+	MuteUntil  int    `json:"mute_until,omitempty"`
 }
 
 type Button struct {
@@ -22,15 +32,53 @@ type Button struct {
 }
 
 type Message struct {
-	ID      int      `json:"id"`
-	Chat    int64    `json:"-"`
-	From    int64    `json:"from,omitempty"`
-	Topic   int      `json:"topic,omitempty"`
-	ReplyTo int      `json:"reply_to,omitempty"`
-	Text    string   `json:"text,omitempty"`
-	Edited  bool     `json:"edited,omitempty"`
-	Out     bool     `json:"out,omitempty"`
-	Buttons []Button `json:"buttons,omitempty"`
+	ID        int        `json:"id"`
+	Chat      int64      `json:"chat,omitempty"`
+	ChatName  string     `json:"chat_name,omitempty"`
+	FromName  string     `json:"from_name,omitempty"`
+	Date      int        `json:"date,omitempty"`
+	Service   bool       `json:"service,omitempty"`
+	Pinned    bool       `json:"pinned,omitempty"`
+	Media     *Media     `json:"media,omitempty"`
+	Reactions []Reaction `json:"reactions,omitempty"`
+	From      int64      `json:"from,omitempty"`
+	Topic     int        `json:"topic,omitempty"`
+	ReplyTo   int        `json:"reply_to,omitempty"`
+	Text      string     `json:"text,omitempty"`
+	Edited    bool       `json:"edited,omitempty"`
+	Out       bool       `json:"out,omitempty"`
+	Buttons   []Button   `json:"buttons,omitempty"`
+}
+
+// InForum normalizes Telegram's implicit General topic consistently for
+// history, individual lookups and live updates.
+func (m Message) InForum(p Peer) Message {
+	if p.Forum && m.Topic == 0 && !m.Service {
+		m.Topic = 1
+	}
+	return m
+}
+
+type Media struct {
+	Kind string `json:"kind"`
+	Name string `json:"name,omitempty"`
+	MIME string `json:"mime,omitempty"`
+	Size int64  `json:"size,omitempty"`
+}
+
+type Reaction struct {
+	Emoji  string `json:"emoji"`
+	Count  int    `json:"count"`
+	Chosen bool   `json:"chosen,omitempty"`
+}
+
+type Topic struct {
+	ID     int    `json:"id"`
+	Title  string `json:"title"`
+	LastID int    `json:"last_id,omitempty"`
+	Unread int    `json:"unread,omitempty"`
+	Closed bool   `json:"closed,omitempty"`
+	Pinned bool   `json:"pinned,omitempty"`
 }
 
 type Invite struct {
@@ -58,8 +106,18 @@ type Result struct {
 	Reply      *Message  `json:"reply,omitempty"`
 	Answer     *Answer   `json:"answer,omitempty"`
 	Invite     *Invite   `json:"invite,omitempty"`
-	Messages   []Message `json:"messages,omitempty"`
-	Dialogs    []Peer    `json:"dialogs,omitempty"`
+	Action     string    `json:"action,omitempty"`
+	Peer       *Peer     `json:"peer,omitempty"`
+	To         int64     `json:"to,omitempty"`
+	MessageID  int       `json:"message_id,omitempty"`
+	Message    *Message  `json:"message,omitempty"`
+	File       string    `json:"file,omitempty"`
+	Bytes      int64     `json:"bytes,omitempty"`
+	NextCursor string    `json:"next_cursor,omitempty"`
+	Peers      []Peer    `json:"peers,omitzero"`
+	Topics     []Topic   `json:"topics,omitzero"`
+	Messages   []Message `json:"messages,omitzero"`
+	Dialogs    []Peer    `json:"dialogs,omitzero"`
 	Trace      []string  `json:"trace,omitempty"`
 	MS         int64     `json:"ms"`
 }
@@ -67,8 +125,10 @@ type Result struct {
 // API methods that mutate Telegram are only called by Execute after validation
 // and preview checks. A failed operation may still have changed server state.
 type API interface {
+	Directory
+	Messaging
+	ChatManagement
 	Resolve(context.Context, string) (Peer, error)
-	Dialogs(context.Context, int) ([]Peer, error)
 	History(context.Context, Peer, int) ([]Message, error)
 	Get(context.Context, Peer, int) (Message, error)
 	Member(context.Context, Peer, Peer) (bool, error)

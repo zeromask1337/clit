@@ -59,8 +59,15 @@ func message(raw tg.MessageClass) (runner.Message, bool) {
 	switch m := raw.(type) {
 	case *tg.Message:
 		out := runner.Message{ID: m.ID, Chat: peerID(m.PeerID), From: peerID(m.FromID), Out: m.Out, Text: m.Message,
-			Buttons: buttons(m.ReplyMarkup), Edited: m.EditDate != 0}
-		if m.FromID == nil && out.Chat > 0 && !m.Out {
+			Date: m.Date, Pinned: m.Pinned, Buttons: buttons(m.ReplyMarkup), Edited: m.EditDate != 0}
+		out.Media, _ = media(m.Media)
+		for _, raw := range m.Reactions.Results {
+			if emoji, ok := raw.Reaction.(*tg.ReactionEmoji); ok {
+				_, chosen := raw.GetChosenOrder()
+				out.Reactions = append(out.Reactions, runner.Reaction{Emoji: emoji.Emoticon, Count: raw.Count, Chosen: chosen})
+			}
+		}
+		if m.FromID == nil && (out.Chat > 0 || m.Post) && !m.Out {
 			out.From = out.Chat
 		}
 		if h, ok := m.ReplyTo.(*tg.MessageReplyHeader); ok {
@@ -75,7 +82,11 @@ func message(raw tg.MessageClass) (runner.Message, bool) {
 		return out, true
 	case *tg.MessageService:
 		// Keep the high-water ID, but never match a service event as a bot reply.
-		return runner.Message{ID: m.ID, Chat: peerID(m.PeerID), Out: m.Out}, true
+		event := runner.Message{ID: m.ID, Chat: peerID(m.PeerID), Out: m.Out, Service: true, Date: m.Date}
+		if _, ok := m.Action.(*tg.MessageActionTopicCreate); ok {
+			event.Topic = m.ID
+		}
+		return event, true
 	default:
 		return runner.Message{}, false
 	}
@@ -128,36 +139,94 @@ func Options(dir string, account int64, bus *runner.Events) user.Options {
 	}
 }
 
-func unpack(reply tg.MessagesMessagesClass, peer runner.Peer) ([]runner.Message, error) {
+func (c *Client) unpack(ctx context.Context, reply tg.MessagesMessagesClass, peer runner.Peer, q runner.MessageQuery) ([]runner.Message, error) {
 	data, ok := reply.AsModified()
 	if !ok {
 		return nil, errors.New("missing messages")
 	}
-	var result []runner.Message
-	for _, m := range data.GetMessages() {
-		if item, ok := message(m); ok && item.Chat == peer.ID {
-			result = append(result, item)
+	entities, err := c.entities(ctx, data.GetUsers(), data.GetChats())
+	if err != nil {
+		return nil, err
+	}
+	result := make([]runner.Message, 0, q.Limit)
+	for _, raw := range data.GetMessages() {
+		item, ok := message(raw)
+		if !ok || item.Chat == 0 || (peer.ID != 0 && item.Chat != peer.ID) {
+			continue
+		}
+		if item.ID <= q.After || (q.Before != 0 && item.ID >= q.Before) {
+			continue
+		}
+		if q.From.ID != 0 && item.From != q.From.ID && !(q.From.Self && item.Out && item.From == 0) {
+			continue
+		}
+		if peer.ID == 0 {
+			item.ChatName = entities[item.Chat].Name
+		}
+		item.FromName = entities[item.From].Name
+		item = item.InForum(peer)
+		if q.Topic != 0 && item.Topic != q.Topic {
+			continue
+		}
+		result = append(result, item)
+		if len(result) == q.Limit {
+			break
 		}
 	}
 	return result, nil
 }
 
 func (c *Client) History(ctx context.Context, p runner.Peer, limit int) ([]runner.Message, error) {
-	raw, err := c.api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: input(p), Limit: limit})
+	return c.Messages(ctx, p, runner.MessageQuery{Limit: limit})
+}
+
+func (c *Client) Messages(ctx context.Context, p runner.Peer, q runner.MessageQuery) ([]runner.Message, error) {
+	var raw tg.MessagesMessagesClass
+	var err error
+	offset, add := q.Before, 0
+	if q.After != 0 {
+		offset, add = q.After, -q.Limit
+	}
+	switch {
+	case q.Query != "":
+		req := &tg.MessagesSearchRequest{Peer: input(p), Q: q.Query, Filter: &tg.InputMessagesFilterEmpty{},
+			OffsetID: offset, Limit: q.Limit}
+		if q.Topic != 0 {
+			req.SetTopMsgID(q.Topic)
+		}
+		if q.From.ID != 0 {
+			req.SetFromID(input(q.From))
+		}
+		raw, err = c.api.MessagesSearch(ctx, req)
+	case q.Topic != 0:
+		raw, err = c.api.MessagesGetReplies(ctx, &tg.MessagesGetRepliesRequest{Peer: input(p), MsgID: q.Topic,
+			OffsetID: offset, AddOffset: add, MinID: q.After, Limit: q.Limit})
+	default:
+		raw, err = c.api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: input(p),
+			OffsetID: offset, AddOffset: add, MinID: q.After, Limit: q.Limit})
+	}
 	if err != nil {
 		return nil, err
 	}
 	// Arm the update manager from the same snapshot used for reply matching.
-	// A cold session may have never received an update for this supergroup.
-	if batch, ok := raw.(*tg.MessagesChannelMessages); ok && p.Kind == "supergroup" && batch.Pts > 0 {
+	if batch, ok := raw.(*tg.MessagesChannelMessages); ok && (p.Kind == "supergroup" || p.Kind == "channel") && batch.Pts > 0 {
 		if err := c.track(ctx, channel(p).ChannelID, p.Hash, batch.Pts); err != nil {
 			return nil, err
 		}
 	}
-	return unpack(raw, p)
+	return c.unpack(ctx, raw, p, q)
 }
 
-func (c *Client) Get(ctx context.Context, p runner.Peer, id int) (runner.Message, error) {
+func (c *Client) SearchAll(ctx context.Context, query string, limit int) ([]runner.Message, error) {
+	raw, err := c.api.MessagesSearchGlobal(ctx, &tg.MessagesSearchGlobalRequest{Q: query, Filter: &tg.InputMessagesFilterEmpty{},
+		OffsetPeer: &tg.InputPeerEmpty{}, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	return c.unpack(ctx, raw, runner.Peer{}, runner.MessageQuery{Limit: limit})
+}
+
+func (c *Client) getRaw(ctx context.Context, p runner.Peer, id int) (tg.MessageClass, error) {
 	ids := []tg.InputMessageClass{&tg.InputMessageID{ID: id}}
 	var raw tg.MessagesMessagesClass
 	var err error
@@ -167,16 +236,24 @@ func (c *Client) Get(ctx context.Context, p runner.Peer, id int) (runner.Message
 		raw, err = c.api.MessagesGetMessages(ctx, ids)
 	}
 	if err != nil {
-		return runner.Message{}, err
+		return nil, err
 	}
-	list, err := unpack(raw, p)
+	if data, ok := raw.AsModified(); ok && len(data.GetMessages()) == 1 {
+		m, ok := data.GetMessages()[0].AsNotEmpty()
+		if ok && m.GetID() == id && peerID(m.GetPeerID()) == p.ID {
+			return data.GetMessages()[0], nil
+		}
+	}
+	return nil, errors.New("message missing in selected chat")
+}
+
+func (c *Client) Get(ctx context.Context, p runner.Peer, id int) (runner.Message, error) {
+	m, err := c.getRaw(ctx, p, id)
 	if err != nil {
 		return runner.Message{}, err
 	}
-	if len(list) != 1 || list[0].ID != id {
-		return runner.Message{}, errors.New("message missing in selected chat")
-	}
-	return list[0], nil
+	item, _ := message(m)
+	return item.InForum(p), nil
 }
 
 func randomID() int64 {
@@ -185,28 +262,49 @@ func randomID() int64 {
 	return int64(binary.LittleEndian.Uint64(b[:]))
 }
 
-func (c *Client) sent(ctx context.Context, p runner.Peer, key int64, u tg.UpdatesClass) (int, error) {
-	id := 0
+func sentID(p runner.Peer, key int64, u tg.UpdatesClass) int {
 	if short, ok := u.(*tg.UpdateShortSentMessage); ok {
-		id = short.ID
+		return short.ID
 	}
+	candidate := 0
+	ambiguous := false
 	for _, v := range updatesOf(u) {
-		if ack, ok := v.(*tg.UpdateMessageID); ok && ack.RandomID == key {
-			id = ack.ID
-			break
-		}
 		var m tg.MessageClass
 		switch v := v.(type) {
+		case *tg.UpdateMessageID:
+			if v.RandomID == key {
+				return v.ID
+			}
+			// A mapping for a different request rules out guessing by chat.
+			ambiguous = true
+			continue
 		case *tg.UpdateNewMessage:
 			m = v.Message
 		case *tg.UpdateNewChannelMessage:
 			m = v.Message
 		}
-		if msg, ok := message(m); ok && msg.Out && msg.Chat == p.ID {
-			id = msg.ID
+		if msg, ok := m.(*tg.Message); ok && msg.Out && peerID(msg.PeerID) == p.ID {
+			if candidate != 0 && candidate != msg.ID {
+				ambiguous = true
+			}
+			candidate = msg.ID
 		}
 	}
-	return id, c.apply(ctx, u)
+	if ambiguous {
+		return 0
+	}
+	return candidate
+}
+
+func (c *Client) sent(ctx context.Context, p runner.Peer, key int64, u tg.UpdatesClass) (int, error) {
+	id := sentID(p, key, u)
+	if err := c.apply(ctx, u); err != nil {
+		return id, err
+	}
+	if id == 0 {
+		return 0, errors.New("Telegram returned no unambiguous sent ID, inspect the chat before retrying")
+	}
+	return id, nil
 }
 
 func (c *Client) Start(ctx context.Context, p, bot runner.Peer, payload string) (int, error) {
@@ -220,19 +318,13 @@ func (c *Client) Start(ctx context.Context, p, bot runner.Peer, payload string) 
 	if err != nil {
 		return 0, err
 	}
-	return c.sent(ctx, p, key, result)
+	// A bot start can be acknowledged by a fresh bot response alone.
+	// Keep the test's pre-action snapshot when there is no outgoing ID.
+	return sentID(p, key, result), c.apply(ctx, result)
 }
 
-func (c *Client) Send(ctx context.Context, p runner.Peer, text string, topic int) (int, error) {
-	req := &tg.MessagesSendMessageRequest{Peer: input(p), Message: text, RandomID: randomID()}
-	if topic > 0 {
-		req.SetReplyTo(&tg.InputReplyToMessage{ReplyToMsgID: topic})
-	}
-	result, err := c.api.MessagesSendMessage(ctx, req)
-	if err != nil {
-		return 0, err
-	}
-	return c.sent(ctx, p, req.RandomID, result)
+func (c *Client) Send(ctx context.Context, p runner.Peer, text string, replyTo int) (int, error) {
+	return c.Post(ctx, p, runner.Post{Text: text, ReplyTo: replyTo})
 }
 
 func (c *Client) Press(ctx context.Context, p runner.Peer, id int, data []byte) (runner.Answer, error) {

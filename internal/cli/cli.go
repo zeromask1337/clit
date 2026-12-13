@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,51 +18,21 @@ import (
 	"github.com/spf13/pflag"
 )
 
-const Version = "0.1.0"
-const help = `clit — Telegram bot tests from a signed-in user account
-
-  clit login [--phone] [--test-app]       Scan a QR or sign in by phone
-  clit status                             Show local profile and daemon state
-  clit daemon start|stop|run              Keep a session warm or run in the foreground
-  clit dialogs [--limit N]                Recent chats and signed IDs
-  clit history CHAT [--limit N]           Recent messages and typed buttons
-  clit test start BOT [--payload VALUE]   Start a bot privately
-  clit test startgroup BOT --group CHAT [--payload VALUE] [--fresh]
-  clit test send BOT --text TEXT [--group CHAT] [--topic ID]
-  clit test press BOT --message ID --button LABEL [--group CHAT] [--topic ID]
-  clit invite check LINK                  Preview a private invitation
-  clit invite join LINK                   Join or request access as this user
-
-BOT accepts @username or a numeric user ID. Starts also accept quoted t.me links.
-CHAT accepts @username or a signed ID from dialogs. Use --group=-100… for IDs.
-Tests wait for a fresh reply or menu edit. Bare startgroup verifies membership.
-  --expect TEXT   Require a case-sensitive substring in the bot's response
-  --no-wait       Return after the action, without asserting a reply
-  --fresh         Require a new membership in startgroup
-  --dry-run       Validate and preview without opening a session
-  --timeout 10s   Operation timeout, up to 5m
-  --debug         Include stage timings
-  --profile NAME  Select an account (default CLIT_PROFILE or default)
-  --test-app      Use Telegram's limited sample app on real Telegram (local test build)
-
-Example
-  clit test startgroup @ExampleBot --group @Sandbox --payload demo --expect Ready
-`
+const Version = "0.2.0"
 
 type options struct {
 	profile string
 	login   local.LoginOptions
 	request runner.Request
-}
-
-var allowed = map[string]string{
-	"login": "phone test-app", "status": "", "daemon start": "", "daemon stop": "", "daemon run": "",
-	"dialogs": "limit", "history": "limit", "check": "", "join": "",
-	"start": "payload expect no-wait", "startgroup": "group payload fresh expect no-wait",
-	"send": "group text topic expect no-wait", "press": "group message button topic expect no-wait",
+	flags   *pflag.FlagSet
+	help    string
 }
 
 func parse(args []string) (options, error) {
+	return parseInput(args, os.Stdin)
+}
+
+func parseInput(args []string, in io.Reader) (options, error) {
 	var opt options
 	r := &opt.request
 	profile := os.Getenv("CLIT_PROFILE")
@@ -68,26 +40,66 @@ func parse(args []string) (options, error) {
 		profile = "default"
 	}
 	f := pflag.NewFlagSet("clit", pflag.ContinueOnError)
+	opt.flags = f
 	f.SetOutput(io.Discard)
-	f.StringVar(&opt.profile, "profile", profile, "")
-	f.BoolVar(&opt.login.Phone, "phone", false, "")
-	f.BoolVar(&opt.login.TestApp, "test-app", false, "")
-	f.StringVar(&r.Group, "group", "", "")
-	f.StringVar(&r.Text, "text", "", "")
-	f.StringVar(&r.Button, "button", "", "")
-	f.StringVar(&r.Payload, "payload", "", "")
-	f.IntVar(&r.Message, "message", 0, "")
-	f.IntVar(&r.Topic, "topic", 0, "")
-	f.StringVar(&r.Expect, "expect", "", "")
-	f.BoolVar(&r.NoWait, "no-wait", false, "")
-	f.BoolVar(&r.Fresh, "fresh", false, "")
-	f.BoolVar(&r.Debug, "debug", false, "")
-	f.BoolVar(&r.DryRun, "dry-run", false, "")
-	f.DurationVar(&r.Timeout, "timeout", 10*time.Second, "")
-	f.IntVar(&r.Limit, "limit", 10, "")
+	f.StringVar(&opt.profile, "profile", profile, "Select an account (CLIT_PROFILE or default)")
+	f.BoolVar(&opt.login.Phone, "phone", false, "Use phone and code instead of QR")
+	f.BoolVar(&opt.login.TestApp, "test-app", false, "Use Telegram's limited sample app on real Telegram (local test build)")
+	f.StringVar(&r.Target, "chat", "", "Use this chat in place of the positional CHAT")
+	f.StringVar(&r.Group, "group", "", "Bot test group username or signed ID")
+	f.StringVar(&r.Text, "text", "", "Literal message text or file caption")
+	stdin := f.Bool("stdin", false, "Read text from stdin, preserving newlines, instead of --text")
+	f.StringVar(&r.File, "file", "", "Upload a local file as a document")
+	f.StringVar(&r.Output, "output", "", "New local file path, never overwritten")
+	f.StringVar(&r.To, "to", "", "Destination chat for a forward")
+	f.StringVar(&r.From, "from", "", "Only messages from this sender")
+	f.StringVar(&r.User, "user", "", "User or bot to invite")
+	f.StringVar(&r.Title, "title", "", "Name of the new group")
+	f.StringVar(&r.Query, "query", "", "Search text or name")
+	f.StringVar(&r.Cursor, "cursor", "", "Resume from next_cursor on the previous page")
+	f.BoolVar(&r.Unread, "unread", false, "Only dialogs with unread messages or an unread mark")
+	f.BoolVar(&r.Archived, "archived", false, "Only archived dialogs")
+	f.IntVar(&r.Offset, "offset", 0, "Skip this many contacts or members")
+	f.IntVar(&r.Before, "before", 0, "Fetch messages older than this message ID")
+	f.IntVar(&r.After, "after", 0, "Fetch messages newer than this message ID")
+	f.IntVar(&r.ReplyTo, "reply-to", 0, "Reply to this message ID")
+	f.StringVar(&r.Emoji, "emoji", "", "Set your reaction to this emoji")
+	f.BoolVar(&r.Remove, "remove", false, "Clear your reactions")
+	f.BoolVar(&r.Silent, "silent", false, "Request silent delivery")
+	f.BoolVar(&r.NoPreview, "no-preview", false, "Suppress link previews")
+	f.BoolVar(&r.Confirm, "confirm", false, "Confirm deletion or leaving a chat")
+	f.BoolVar(&r.Revoke, "revoke", false, "Delete for everyone, required in supergroups and channels")
+	f.StringVar(&r.Button, "button", "", "Exact callback label")
+	f.StringVar(&r.Payload, "payload", "", "Bot start payload")
+	f.IntVar(&r.Message, "message", 0, "Message ID in the selected chat")
+	f.IntVar(&r.Topic, "topic", 0, "Forum topic ID (destination topic for forwarding)")
+	f.StringVar(&r.Expect, "expect", "", "Match a case-sensitive substring")
+	f.BoolVar(&r.NoWait, "no-wait", false, "Return after the bot action acknowledgement")
+	f.BoolVar(&r.Fresh, "fresh", false, "Require a new bot membership")
+	f.BoolVar(&r.Debug, "debug", false, "Include stage timings")
+	f.BoolVar(&r.DryRun, "dry-run", false, "Validate and preview offline without a session")
+	f.DurationVar(&r.Timeout, "timeout", 10*time.Second, "Operation timeout (default 10s, maximum 5m)")
+	f.IntVar(&r.Limit, "limit", 10, "Maximum results (1–100, default 10)")
 	h := f.BoolP("help", "h", false, "")
 	version := f.Bool("version", false, "")
-	if err := f.Parse(args); err != nil {
+	normalized, err := normalizeArgs(f, args)
+	if err != nil {
+		return opt, err
+	}
+	if err := f.ParseAll(normalized, func(flag *pflag.Flag, value string) error {
+		if flag.Changed {
+			return fmt.Errorf("duplicate --%s", flag.Name)
+		}
+		// pflag's base-0 parser would treat a zero-padded ID as octal.
+		if flag.Value.Type() == "int" {
+			n, err := strconv.Atoi(value)
+			if err != nil {
+				return fmt.Errorf("--%s requires a decimal integer", flag.Name)
+			}
+			value = strconv.Itoa(n)
+		}
+		return f.Set(flag.Name, value)
+	}); err != nil {
 		return opt, err
 	}
 	if *version {
@@ -95,70 +107,133 @@ func parse(args []string) (options, error) {
 		return opt, nil
 	}
 	a := f.Args()
-	if *h || len(args) == 0 || (len(a) == 1 && a[0] == "help") {
+	if len(a) > 0 && a[0] == "help" {
+		*h, a = true, a[1:]
+	}
+	if *h || len(args) == 0 {
 		r.Op = "help"
+		if len(a) > 0 {
+			opt.help = a[0]
+			if oneOf(a[0], "daemon test invite group") && len(a) > 1 {
+				opt.help += " " + a[1]
+			}
+		}
 		return opt, nil
 	}
 	if len(a) == 0 {
 		return opt, errors.New("missing command, try clit --help")
 	}
-	r.Op = a[0]
+	name := a[0]
 	a = a[1:]
-	data := false
-	switch r.Op {
-	case "test", "invite":
-		if len(a) != 2 {
-			return opt, errors.New("expected a subcommand and one target, see clit --help")
+	if oneOf(name, "daemon test invite group") && len(a) > 0 {
+		name, a = name+" "+a[0], a[1:]
+	}
+	var cmd command
+	var effect string
+	for _, s := range sections {
+		for _, c := range s.list {
+			if c.name == name {
+				cmd, effect = c, s.effect
+			}
 		}
-		if (r.Op == "test" && !oneOf(a[0], "start startgroup send press")) || (r.Op == "invite" && !oneOf(a[0], "check join")) {
-			return opt, errors.New("unknown subcommand")
-		}
-		r.Op, r.Target = a[0], a[1]
-		data = true
-	case "history":
-		if len(a) != 1 {
-			return opt, errors.New("history requires one chat, use history -- -100… for signed IDs")
-		}
-		r.Target = a[0]
-		data = true
-	case "daemon":
-		if len(a) != 1 {
-			return opt, errors.New("use daemon start, stop or run")
-		}
-		r.Op += " " + a[0]
-	case "dialogs", "login", "status":
-		if len(a) > 0 {
-			return opt, errors.New("unexpected positional argument")
-		}
-		data = r.Op == "dialogs"
-	default:
+	}
+	if cmd.name == "" {
 		return opt, errors.New("unknown command, try clit --help")
 	}
-	flags, ok := allowed[r.Op]
-	if !ok {
-		return opt, errors.New("unknown daemon command")
-	}
-	flags += " profile"
-	if data {
-		flags += " timeout debug dry-run"
-	}
+	flags := cmd.flags(effect)
 	var bad error
 	f.Visit(func(v *pflag.Flag) {
-		if !oneOf(v.Name, flags) {
-			bad = fmt.Errorf("--%s cannot be used with %s", v.Name, r.Op)
+		switch {
+		case !oneOf(v.Name, flags):
+			bad = fmt.Errorf("--%s cannot be used with %s", v.Name, name)
+		case v.Value.Type() == "string" && v.Value.String() == "":
+			bad = fmt.Errorf("--%s cannot be empty", v.Name)
+		case oneOf(v.Name, "message reply-to before after topic") && v.Value.String() == "0":
+			bad = fmt.Errorf("--%s requires a positive ID", v.Name)
 		}
 	})
 	if bad != nil {
 		return opt, bad
 	}
-	if f.Changed("expect") && r.Expect == "" {
-		return opt, errors.New("--expect cannot be empty")
+	if cmd.target != "" && !f.Changed("chat") {
+		if len(a) != 1 {
+			return opt, fmt.Errorf("%s requires one %s", name, strings.ToLower(cmd.target))
+		}
+		r.Target = a[0]
+	} else if len(a) != 0 {
+		return opt, errors.New("unexpected positional argument")
 	}
-	if data {
-		err := r.Normalize()
-		return opt, err
+	for _, flag := range strings.Fields(cmd.required) {
+		if !f.Changed(flag) {
+			return opt, fmt.Errorf("%s requires --%s", name, flag)
+		}
 	}
-	return opt, nil
+	r.Op = name
+	if effect == "local" {
+		return opt, nil
+	}
+	// Keep the original bot and invitation operations distinct on the socket.
+	switch name {
+	case "send":
+		r.Op = "message send"
+	case "join":
+		r.Op = "chat join"
+	default:
+		r.Op = strings.TrimPrefix(strings.TrimPrefix(name, "test "), "invite ")
+	}
+	if *stdin {
+		if f.Changed("text") {
+			return opt, errors.New("choose --text or --stdin")
+		}
+		data, err := io.ReadAll(io.LimitReader(in, 4*4096+1))
+		if err != nil {
+			return opt, err
+		}
+		r.Text = string(data)
+	}
+	// The daemon can have a different working directory from its caller.
+	for _, path := range []*string{&r.File, &r.Output} {
+		if *path != "" {
+			abs, err := filepath.Abs(*path)
+			if err != nil {
+				return opt, err
+			}
+			*path = abs
+		}
+	}
+	err = r.Normalize()
+	return opt, err
+}
+
+// pflag interprets a signed chat ID as a group of short flags. Treat only
+// standalone negative integers as chat arguments, never a flag's value.
+func normalizeArgs(f *pflag.FlagSet, args []string) ([]string, error) {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if strings.HasPrefix(a, "--") {
+			if flag := f.Lookup(a[2:]); flag != nil && flag.NoOptDefVal == "" && i+1 < len(args) {
+				// Don't let a missing flag value swallow --dry-run or --help
+				// and accidentally execute an action.
+				i++
+				if strings.HasPrefix(args[i], "--") || args[i] == "-h" {
+					return nil, fmt.Errorf("%s needs a value, use %s=VALUE for text starting with flags", a, a)
+				}
+			}
+		} else if id, err := strconv.ParseInt(a, 10, 64); err == nil && id < 0 {
+			if out == nil {
+				out = append([]string(nil), args...)
+			}
+			out[i] = "--chat=" + a
+		}
+	}
+	if out != nil {
+		return out, nil
+	}
+	return args, nil
 }
 
 func oneOf(s, choices string) bool {
@@ -193,7 +268,13 @@ func Run(ctx context.Context, args []string, out io.Writer) int {
 	}
 	op := opt.request.Op
 	if op == "help" {
-		fmt.Fprint(out, help)
+		printHelp(out, opt.flags, opt.help)
+		return 0
+	}
+	if op == "commands" {
+		if enc.Encode(catalog(opt.flags)) != nil {
+			return 1
+		}
 		return 0
 	}
 	if op == "version" {

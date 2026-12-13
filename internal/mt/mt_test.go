@@ -25,12 +25,18 @@ func fakeClient(bus *runner.Events, call fakeRPC) *Client {
 		if r, ok := in.(*tg.ContactsResolveUsernameRequest); ok {
 			result := out.(*tg.ContactsResolvedPeer)
 			switch r.Username {
+			case "Alice":
+				result.Peer = &tg.PeerUser{UserID: 73}
+				result.Users = []tg.UserClass{&tg.User{ID: 73, FirstName: "Alice", Username: r.Username, AccessHash: 173}}
+			case "Newsroom":
+				result.Peer = &tg.PeerChannel{ChannelID: 91}
+				result.Chats = []tg.ChatClass{&tg.Channel{ID: 91, Broadcast: true, Title: "Newsroom", AccessHash: 199}}
 			case "ExampleBot":
 				result.Peer = &tg.PeerUser{UserID: 42}
 				result.Users = []tg.UserClass{&tg.User{ID: 42, Bot: true, Username: r.Username, AccessHash: 51}}
 			case "Sandbox":
 				result.Peer = &tg.PeerChannel{ChannelID: 90}
-				result.Chats = []tg.ChatClass{&tg.Channel{ID: 90, Megagroup: true, Username: r.Username, AccessHash: 99}}
+				result.Chats = []tg.ChatClass{&tg.Channel{ID: 90, Megagroup: true, Forum: true, Username: r.Username, AccessHash: 99}}
 			default:
 				return fmt.Errorf("unknown peer %s", r.Username)
 			}

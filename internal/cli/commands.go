@@ -1,0 +1,178 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/spf13/pflag"
+)
+
+// The parser, human help and offline command catalog share this list.
+type command struct {
+	name, target, required, optional, description string
+}
+
+type section struct {
+	title, effect string
+	list          []command
+}
+
+var sections = []section{
+	{"Session", "local", []command{
+		{"login", "", "", "phone test-app", "Sign in interactively by QR or phone"},
+		{"status", "", "", "", "Show local profile and daemon state"},
+		{"daemon start", "", "", "", "Connect the profile"},
+		{"daemon stop", "", "", "", "Disconnect and keep the login"},
+		{"daemon run", "", "", "", "Serve in the foreground"},
+		{"commands", "", "", "", "Print this command catalog as JSON"},
+	}},
+	{"Discover and read", "read", []command{
+		{"me", "", "", "", "Show the signed-in user"},
+		{"resolve", "CHAT", "", "", "Look up a chat and its signed ID"},
+		{"dialogs", "", "", "query unread archived cursor limit", "List chats with unread counts and a page cursor"},
+		{"contacts", "", "", "query offset limit", "List saved contacts without phone numbers"},
+		{"find", "", "query", "limit", "Search Telegram for users and public chats"},
+		{"members", "CHAT", "", "query offset limit", "List visible participants"},
+		{"topics", "CHAT", "", "query limit", "List forum topics"},
+		{"history", "CHAT", "", "before after topic limit", "Read a page of messages, newest first"},
+		{"get", "CHAT", "message", "", "Fetch one message"},
+		{"search", "CHAT", "query", "from topic before limit", "Search messages in one chat"},
+		{"search-all", "", "query", "limit", "Search messages across chats"},
+		{"wait", "CHAT", "", "from expect topic after", "Wait for one incoming message"},
+		{"invite check", "LINK", "", "", "Preview a private invitation"},
+	}},
+	{"Files", "local-write", []command{
+		{"download", "CHAT", "message output", "", "Save a photo or document to a new file"},
+	}},
+	{"Messages", "write", []command{
+		{"send", "CHAT", "", "text stdin file reply-to topic silent no-preview", "Send text or a file with an optional caption"},
+		{"reply", "CHAT", "message", "text stdin file topic silent no-preview", "Reply to one message with text or a file"},
+		{"edit", "CHAT", "message", "text stdin no-preview", "Replace text or a caption"},
+		{"forward", "CHAT", "message to", "topic silent", "Forward one message to another chat"},
+		{"react", "CHAT", "message", "emoji remove", "Set an emoji or remove your reactions"},
+		{"pin", "CHAT", "message", "silent", "Pin a message"},
+		{"unpin", "CHAT", "message", "", "Unpin one message"},
+		{"delete", "CHAT", "message", "revoke confirm", "Delete one message, requires --confirm to execute"},
+	}},
+	{"Chats", "write", []command{
+		{"read", "CHAT", "", "message", "Mark read through a message or the latest one"},
+		{"unread", "CHAT", "", "", "Mark a dialog unread"},
+		{"mute", "CHAT", "", "", "Mute notifications"},
+		{"unmute", "CHAT", "", "", "Enable notifications"},
+		{"archive", "CHAT", "", "", "Move a dialog to the archive"},
+		{"unarchive", "CHAT", "", "", "Move a dialog out of the archive"},
+		{"join", "CHAT", "", "", "Join a public channel or supergroup"},
+		{"invite join", "LINK", "", "", "Join or request access by private invitation"},
+		{"leave", "CHAT", "", "confirm", "Leave a group or channel, requires --confirm to execute"},
+		{"group create", "", "title user", "", "Create a private basic group with one other user"},
+		{"group add", "CHAT", "user", "", "Invite a user to a group"},
+	}},
+	{"Bot tests", "write", []command{
+		{"test start", "BOT", "", "payload expect no-wait", "Start a bot privately"},
+		{"test startgroup", "BOT", "group", "payload fresh expect no-wait", "Add and verify a bot, optionally start it"},
+		{"test send", "BOT", "text", "group topic expect no-wait", "Send and check a bot reply"},
+		{"test press", "BOT", "message button", "group topic expect no-wait", "Press a callback and check the response"},
+	}},
+}
+
+func (c command) flags(effect string) string {
+	flags := c.required + " " + c.optional + " profile"
+	if effect != "local" {
+		flags += " dry-run debug timeout"
+	}
+	if c.target == "CHAT" {
+		flags += " chat"
+	}
+	return flags
+}
+
+func (c command) usage(f *pflag.FlagSet) string {
+	parts := []string{"clit", c.name}
+	if c.target != "" {
+		parts = append(parts, c.target)
+	}
+	for _, name := range strings.Fields(c.required + " " + c.optional) {
+		flag := "--" + name
+		switch name {
+		case "limit", "offset":
+			flag += " N"
+		case "message", "before", "after", "topic", "reply-to":
+			flag += " ID"
+		case "to", "group":
+			flag += " CHAT"
+		case "from":
+			flag += " PEER"
+		case "file", "output":
+			flag += " PATH"
+		case "query", "expect":
+			flag += " TEXT"
+		default:
+			if f.Lookup(name).Value.Type() != "bool" {
+				flag += " " + strings.ToUpper(name)
+			}
+		}
+		if !oneOf(name, c.required) {
+			flag = "[" + flag + "]"
+		}
+		parts = append(parts, flag)
+	}
+	return strings.Join(parts, " ")
+}
+
+func printHelp(w io.Writer, f *pflag.FlagSet, commandName string) {
+	fmt.Fprintln(w, "clit — control Telegram as a signed-in user from a terminal or agent")
+	for _, s := range sections {
+		if commandName == "" {
+			fmt.Fprintf(w, "\n%s\n", s.title)
+		}
+		for _, c := range s.list {
+			if commandName == "" {
+				fmt.Fprintln(w, "  "+c.usage(f))
+			} else if c.name == commandName || strings.HasPrefix(c.name, commandName+" ") {
+				fmt.Fprintf(w, "\n  %s\n  %s\n", c.usage(f), c.description)
+				for _, name := range strings.Fields(c.flags(s.effect)) {
+					fmt.Fprintf(w, "  --%-12s %s\n", name, f.Lookup(name).Usage)
+				}
+			}
+		}
+	}
+	fmt.Fprint(w, `
+CHAT is @username, a signed ID, or me for Saved Messages. Negative IDs also
+work as --chat=-100… or after --. BOT accepts @username or a user ID.
+Starts also accept t.me links. Only bot tests wait for a reply automatically.
+
+Use --profile NAME to select an account (CLIT_PROFILE or default).
+Data commands print one JSON result and accept --dry-run (offline), --timeout 10s
+(up to 5m) and --debug. Run clit COMMAND --help for flag details.
+
+  clit dialogs --unread --limit 5
+  clit send me --text "Remember this" --dry-run
+  clit reply --chat=-12345 --message 42 --text "On it" --dry-run
+`)
+}
+
+func catalog(f *pflag.FlagSet) any {
+	type entry struct {
+		Name        string   `json:"name"`
+		Target      string   `json:"target,omitempty"`
+		Effect      string   `json:"effect"`
+		Description string   `json:"description"`
+		Usage       string   `json:"usage"`
+		Flags       []string `json:"flags"`
+		Required    []string `json:"required,omitempty"`
+	}
+	var commands []entry
+	for _, s := range sections {
+		for _, c := range s.list {
+			commands = append(commands, entry{c.name, c.target, s.effect, c.description, c.usage(f), strings.Fields(c.flags(s.effect)), strings.Fields(c.required)})
+		}
+	}
+	flags := map[string]any{}
+	f.VisitAll(func(v *pflag.Flag) {
+		if v.Name != "help" && v.Name != "version" {
+			flags[v.Name] = map[string]string{"type": v.Value.Type(), "description": v.Usage}
+		}
+	})
+	return map[string]any{"ok": true, "version": Version, "commands": commands, "flags": flags}
+}

@@ -7,7 +7,7 @@ import (
 	"sync"
 )
 
-// Events buffers only the bot and chat under test. Handlers never wait on CLI
+// Events buffers only the requested chat and optional sender. Handlers never wait on CLI
 // consumers, including while an RPC is still returning its acknowledgement.
 type Events struct {
 	mu        sync.Mutex
@@ -15,13 +15,13 @@ type Events struct {
 }
 
 type subscription struct {
-	chat, bot int64
-	messages  chan Message
-	gap       chan struct{}
+	chat, sender int64
+	messages     chan Message
+	gap          chan struct{}
 }
 
-func (e *Events) subscribe(chat, bot int64) (*subscription, func()) {
-	s := &subscription{chat, bot, make(chan Message, 64), make(chan struct{}, 1)}
+func (e *Events) subscribe(chat, sender int64) (*subscription, func()) {
+	s := &subscription{chat, sender, make(chan Message, 64), make(chan struct{}, 1)}
 	e.mu.Lock()
 	if e.listeners == nil {
 		e.listeners = make(map[*subscription]struct{})
@@ -55,7 +55,7 @@ func (e *Events) Publish(m Message) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for s := range e.listeners {
-		if m.Chat != s.chat || m.From != s.bot {
+		if m.Chat != s.chat || (s.sender != 0 && m.From != s.sender) {
 			continue
 		}
 		select {
@@ -67,14 +67,14 @@ func (e *Events) Publish(m Message) {
 }
 
 type match struct {
-	chat, bot             int64
+	chat, sender          int64
 	after, topic, replyTo int
 	menu                  *Message
 	expect                string
 }
 
 func (f match) accepts(m Message, history bool) bool {
-	if m.Out || m.From != f.bot || m.Chat != f.chat || (f.topic != 0 && m.Topic != f.topic) {
+	if m.Out || m.Service || (f.sender != 0 && m.From != f.sender) || m.Chat != f.chat || (f.topic != 0 && m.Topic != f.topic) {
 		return false
 	}
 	if !strings.Contains(m.Text, f.expect) {
@@ -101,6 +101,7 @@ func (s *subscription) wait(ctx context.Context, api API, peer Peer, f match) (*
 			}
 			return nil, ctx.Err()
 		case m := <-s.messages:
+			m = m.InForum(peer)
 			if f.accepts(m, false) {
 				return &m, nil
 			}

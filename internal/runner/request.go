@@ -1,14 +1,17 @@
-// Package runner describes a bot interaction independently of Telegram's TL types.
+// Package runner describes Telegram operations independently of Telegram's TL types.
 package runner
 
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Request is shared by the CLI and the local daemon. Only validated requests
@@ -29,6 +32,14 @@ type Request struct {
 	Debug   bool
 	Limit   int
 	Timeout time.Duration
+
+	Query, From, To, User, Title               string
+	Cursor                                     string
+	Before, After, Offset, ReplyTo             int
+	Unread, Archived                           bool
+	Emoji                                      string
+	File, Output                               string
+	Silent, NoPreview, Remove, Confirm, Revoke bool
 }
 
 var (
@@ -122,15 +133,21 @@ func (r *Request) Normalize() error {
 	if r.Limit < 1 || r.Limit > 100 {
 		return errors.New("limit must be 1 through 100")
 	}
+	for _, id := range []int{r.Message, r.Topic, r.ReplyTo, r.Before, r.After, r.Offset} {
+		if id < 0 || id > math.MaxInt32 {
+			return errors.New("IDs and offsets must be between 0 and 2147483647")
+		}
+	}
+	if r.Before != 0 && r.After != 0 {
+		return errors.New("choose --before or --after")
+	}
+	if !utf8.ValidString(r.Text) || utf8.RuneCountInString(r.Text) > 4096 || strings.ContainsRune(r.Text, 0) {
+		return errors.New("text must contain at most 4096 valid characters")
+	}
+	if len(r.Query) > 4096 || len(r.Expect) > 16384 || len(r.Button) > 4096 {
+		return errors.New("query, expectation or button too long")
+	}
 	switch r.Op {
-	case "dialogs":
-		if r.Target != "" {
-			return errors.New("dialogs takes no target")
-		}
-	case "history":
-		if !validPeer(r.Target) {
-			return errors.New("expected a username or signed chat ID")
-		}
 	case "check", "join":
 		if _, err := InviteHash(r.Target); err != nil {
 			return err
@@ -162,7 +179,7 @@ func (r *Request) Normalize() error {
 		if r.Op == "press" && (r.Message <= 0 || r.Button == "") {
 			return errors.New("press requires --message and --button")
 		}
-		if r.Topic < 0 || r.Topic > 2147483647 || r.Message > 2147483647 || (r.Topic != 0 && (r.Group == "" || (r.Op != "send" && r.Op != "press"))) {
+		if r.Topic != 0 && (r.Group == "" || (r.Op != "send" && r.Op != "press")) {
 			return errors.New("a topic requires a group send or press and a positive topic ID")
 		}
 		if r.NoWait && r.Expect != "" {
@@ -170,6 +187,82 @@ func (r *Request) Normalize() error {
 		}
 		if r.Fresh && r.Op != "startgroup" {
 			return errors.New("--fresh requires startgroup")
+		}
+	default:
+		return r.validateChat()
+	}
+	return nil
+}
+
+func (r Request) validateChat() error {
+	switch r.Op {
+	case "me", "dialogs", "contacts", "find", "search-all", "group create":
+		if r.Target != "" {
+			return fmt.Errorf("%s takes no target", r.Op)
+		}
+	default:
+		if !validPeer(r.Target) {
+			return errors.New("expected me, a username or signed chat ID")
+		}
+	}
+	if r.From != "" && !validPeer(r.From) {
+		return errors.New("invalid --from peer")
+	}
+	if r.File != "" && (r.Op != "message send" && r.Op != "reply" || !filepath.IsAbs(r.File)) {
+		return errors.New("--file requires an absolute upload path for send or reply")
+	}
+	if r.Output != "" && (r.Op != "download" || !filepath.IsAbs(r.Output)) {
+		return errors.New("--output requires an absolute download path")
+	}
+	switch r.Op {
+	case "get", "download", "reply", "forward", "edit", "react", "pin", "unpin", "delete":
+		if r.Message == 0 {
+			return fmt.Errorf("%s requires a positive --message ID", r.Op)
+		}
+	}
+	switch r.Op {
+	case "me", "resolve", "contacts", "members", "topics", "history", "get", "wait",
+		"pin", "unpin", "read", "unread", "mute", "unmute", "archive", "unarchive", "chat join":
+	case "dialogs":
+		if _, err := ParseCursor(r.Cursor); err != nil {
+			return err
+		}
+	case "search", "search-all", "find":
+		if strings.TrimSpace(r.Query) == "" {
+			return errors.New("provide a non-empty --query")
+		}
+	case "message send", "reply", "edit":
+		if r.File == "" && strings.TrimSpace(r.Text) == "" {
+			return errors.New("provide --text or --stdin, or attach a file to send or reply")
+		}
+		if r.File != "" && (r.NoPreview || utf8.RuneCountInString(r.Text) > 1024) {
+			return errors.New("file captions allow up to 1024 characters and no --no-preview")
+		}
+		if (r.Op != "message send" && r.ReplyTo != 0) || (r.Op == "message send" && r.Message != 0) {
+			return errors.New("use --reply-to with send or --message with reply")
+		}
+	case "forward":
+		if !validPeer(r.To) {
+			return errors.New("forward requires a valid --to chat")
+		}
+	case "download":
+		if r.Output == "" {
+			return errors.New("download requires --output")
+		}
+	case "react":
+		if r.Remove && r.Emoji != "" || !r.Remove && strings.TrimSpace(r.Emoji) == "" || len(r.Emoji) > 128 {
+			return errors.New("choose --emoji or --remove")
+		}
+	case "delete", "leave":
+		if !r.Confirm && !r.DryRun {
+			return fmt.Errorf("%s requires --confirm to execute", r.Op)
+		}
+	case "group create", "group add":
+		if !validPeer(r.User) || strings.HasPrefix(r.User, "-") || r.User == "me" {
+			return errors.New("provide a username or user ID with --user")
+		}
+		if r.Op == "group create" && (strings.TrimSpace(r.Title) == "" || utf8.RuneCountInString(r.Title) > 128) {
+			return errors.New("group create requires a title of 1–128 characters")
 		}
 	default:
 		return errors.New("unknown command")

@@ -1,4 +1,4 @@
 interface:
-  display_name: "clit"
-  short_description: "Test Telegram bots and group invitations with clit"
-  default_prompt: "Use $clit to test my Telegram bot in its designated test group."
+  display_name: "clit · CLI Telegram"
+  short_description: "Read, search and manage Telegram from a user account"
+  default_prompt: "Use $clit to find my unread Telegram chats and summarize the latest messages without sending anything or marking them read."
