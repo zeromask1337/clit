@@ -247,6 +247,10 @@ func TestColdSupergroup(t *testing.T) {
 		switch r := in.(type) {
 		case *tg.MessagesGetHistoryRequest:
 			out.(*tg.MessagesMessagesBox).Messages = &tg.MessagesChannelMessages{Pts: 777}
+		case *tg.MessagesGetForumTopicsByIDRequest:
+			out.(*tg.MessagesForumTopics).Topics = []tg.ForumTopicClass{
+				&tg.ForumTopic{Peer: &tg.PeerChannel{ChannelID: 90}, ID: 11},
+			}
 		case *tg.MessagesSendMessageRequest:
 			if !tracked {
 				t.Fatal("sent before tracking")
@@ -273,5 +277,24 @@ func TestColdSupergroup(t *testing.T) {
 	res := runner.Execute(t.Context(), c, bus, runner.Request{Op: "send", Target: "@ExampleBot", Group: "@Sandbox", Text: "/ping", Topic: 11, Expect: "pong", Timeout: time.Second, Limit: 1})
 	if !res.OK || res.Reply == nil || res.Reply.ID != 41 || res.Sent != 40 {
 		t.Fatal(res)
+	}
+}
+
+func TestBotSendRejectsMissingTopic(t *testing.T) {
+	bus := new(runner.Events)
+	lookups := 0
+	client := fakeClient(bus, func(in bin.Encoder, out bin.Decoder) error {
+		q, ok := in.(*tg.MessagesGetForumTopicsByIDRequest)
+		if !ok || q.Peer.(*tg.InputPeerChannel).ChannelID != 90 || !slices.Equal(q.Topics, []int{999}) {
+			t.Fatalf("unexpected request %T", in)
+		}
+		lookups++
+		return nil
+	})
+	r := chatRequest("send", "@ExampleBot")
+	r.Group, r.Topic, r.Text, r.NoWait = "@Sandbox", 999, "/hello", true
+	res := runner.Execute(t.Context(), client, bus, r)
+	if res.OK || res.Step != "send" || lookups != 1 || !strings.Contains(res.Error, "topic missing") {
+		t.Fatalf("wrong topic accepted: %+v, lookups %d", res, lookups)
 	}
 }

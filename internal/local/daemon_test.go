@@ -119,8 +119,18 @@ func TestLiveUnixSocket(t *testing.T) {
 	if err != nil || !result.OK || len(result.Dialogs) != 1 || result.Dialogs[0].Hash != 0 {
 		t.Fatal(result, err)
 	}
-	// A raw IPC client cannot bypass the preview gate.
 	c, err := p.dial(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := r
+	stale.Op = "v2/dialogs"
+	rejected, err := exchange(ctx, c, stale)
+	if err != nil || rejected.OK || !strings.Contains(rejected.Error, "incompatible daemon") {
+		t.Fatalf("old client accepted: %+v %v", rejected, err)
+	}
+	// A raw IPC client cannot bypass the preview gate.
+	c, err = p.dial(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,9 +144,11 @@ func TestLiveUnixSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Limit = 9
+	r.Op = wirePrefix + r.Op
 	if err = json.NewEncoder(c).Encode(r); err != nil {
 		t.Fatal(err)
 	}
+	r.Op = "dialogs"
 	select {
 	case <-api.entered:
 	case <-ctx.Done():

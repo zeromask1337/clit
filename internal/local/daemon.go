@@ -21,9 +21,9 @@ import (
 
 const dialTimeout = 2 * time.Second
 
-// Prefix data operations so pre-0.2 daemons reject requests with newer
-// semantics instead of silently ignoring routing or filtering flags.
-const wirePrefix = "v2/"
+// Reject mismatched wire versions before an older daemon can silently
+// ignore options that change the meaning of a write.
+const wirePrefix = "v3/"
 
 type Status struct {
 	OK      bool   `json:"ok"`
@@ -59,6 +59,10 @@ func (s *server) handle(parent context.Context, conn net.Conn, stop context.Canc
 	case "stop":
 		enc.Encode(runner.Result{OK: true})
 		stop()
+		return
+	}
+	if !strings.HasPrefix(r.Op, wirePrefix) && !r.DryRun {
+		enc.Encode(runner.Result{Error: "incompatible daemon, run clit daemon stop for this profile and retry"})
 		return
 	}
 	r.Op = strings.TrimPrefix(r.Op, wirePrefix)

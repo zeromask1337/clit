@@ -323,8 +323,8 @@ func (c *Client) Start(ctx context.Context, p, bot runner.Peer, payload string) 
 	return sentID(p, key, result), c.apply(ctx, result)
 }
 
-func (c *Client) Send(ctx context.Context, p runner.Peer, text string, replyTo int) (int, error) {
-	return c.Post(ctx, p, runner.Post{Text: text, ReplyTo: replyTo})
+func (c *Client) Send(ctx context.Context, p runner.Peer, text string, topic int) (int, error) {
+	return c.Post(ctx, p, runner.Post{Text: text, Topic: topic})
 }
 
 func (c *Client) Press(ctx context.Context, p runner.Peer, id int, data []byte) (runner.Answer, error) {

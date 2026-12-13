@@ -76,6 +76,23 @@ var sections = []section{
 	}},
 }
 
+// Select the longest command path from the same catalog used for help.
+// A positional target following the command is never part of its name.
+func lookupCommand(args []string) (command, string, int) {
+	var match command
+	var effect string
+	var consumed int
+	for _, s := range sections {
+		for _, c := range s.list {
+			words := strings.Count(c.name, " ") + 1
+			if words > consumed && words <= len(args) && strings.Join(args[:words], " ") == c.name {
+				match, effect, consumed = c, s.effect, words
+			}
+		}
+	}
+	return match, effect, consumed
+}
+
 func (c command) flags(effect string) string {
 	flags := c.required + " " + c.optional + " profile"
 	if effect != "local" {

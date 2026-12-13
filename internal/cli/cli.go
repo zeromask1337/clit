@@ -113,9 +113,10 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	if *h || len(args) == 0 {
 		r.Op = "help"
 		if len(a) > 0 {
-			opt.help = a[0]
-			if oneOf(a[0], "daemon test invite group") && len(a) > 1 {
-				opt.help += " " + a[1]
+			cmd, _, _ := lookupCommand(a)
+			opt.help = cmd.name
+			if opt.help == "" {
+				opt.help = a[0]
 			}
 		}
 		return opt, nil
@@ -123,23 +124,12 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	if len(a) == 0 {
 		return opt, errors.New("missing command, try clit --help")
 	}
-	name := a[0]
-	a = a[1:]
-	if oneOf(name, "daemon test invite group") && len(a) > 0 {
-		name, a = name+" "+a[0], a[1:]
-	}
-	var cmd command
-	var effect string
-	for _, s := range sections {
-		for _, c := range s.list {
-			if c.name == name {
-				cmd, effect = c, s.effect
-			}
-		}
-	}
+	cmd, effect, consumed := lookupCommand(a)
 	if cmd.name == "" {
 		return opt, errors.New("unknown command, try clit --help")
 	}
+	name := cmd.name
+	a = a[consumed:]
 	flags := cmd.flags(effect)
 	var bad error
 	f.Visit(func(v *pflag.Flag) {
@@ -178,8 +168,8 @@ func parseInput(args []string, in io.Reader) (options, error) {
 		r.Op = "message send"
 	case "join":
 		r.Op = "chat join"
-	default:
-		r.Op = strings.TrimPrefix(strings.TrimPrefix(name, "test "), "invite ")
+	case "test start", "test startgroup", "test send", "test press", "invite check", "invite join":
+		_, r.Op, _ = strings.Cut(name, " ")
 	}
 	if *stdin {
 		if f.Changed("text") {
