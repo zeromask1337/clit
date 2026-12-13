@@ -94,6 +94,7 @@ type Answer struct {
 }
 
 type Result struct {
+	MessagingResult
 	OK         bool      `json:"ok"`
 	Error      string    `json:"error,omitempty"`
 	Step       string    `json:"step,omitempty"`
@@ -127,6 +128,7 @@ type Result struct {
 type API interface {
 	Directory
 	Messaging
+	MessagingAPI
 	ChatManagement
 	Resolve(context.Context, string) (Peer, error)
 	History(context.Context, Peer, int) ([]Message, error)

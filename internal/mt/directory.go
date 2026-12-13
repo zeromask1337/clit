@@ -272,7 +272,7 @@ func (c *Client) checkTopic(ctx context.Context, p runner.Peer, id int) error {
 	}
 	topics, err := c.api.MessagesGetForumTopicsByID(ctx, &tg.MessagesGetForumTopicsByIDRequest{Peer: input(p), Topics: []int{id}})
 	if err != nil {
-		return err
+		return messagingRPCError(err)
 	}
 	for _, raw := range topics.Topics {
 		if topic, ok := raw.(*tg.ForumTopic); ok && topic.ID == id && peerID(topic.Peer) == p.ID {

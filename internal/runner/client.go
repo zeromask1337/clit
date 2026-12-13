@@ -54,6 +54,8 @@ type MessageQuery struct {
 
 type Post struct {
 	Text, File        string
+	Format            string
+	ScheduleDate      int
 	ReplyTo, Topic    int
 	Silent, NoPreview bool
 }
@@ -62,7 +64,7 @@ type Messaging interface {
 	Messages(context.Context, Peer, MessageQuery) ([]Message, error)
 	SearchAll(context.Context, string, int) ([]Message, error)
 	Post(context.Context, Peer, Post) (int, error)
-	Edit(ctx context.Context, chat Peer, id int, text string, noPreview bool) error
+	Edit(ctx context.Context, chat Peer, id int, post Post) error
 	Forward(ctx context.Context, from, to Peer, id, topic int, silent bool) (int, error)
 	React(ctx context.Context, chat Peer, id int, emoji string) error
 	Pin(ctx context.Context, chat Peer, id int, unpin, silent bool) error

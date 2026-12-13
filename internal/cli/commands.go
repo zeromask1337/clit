@@ -46,9 +46,9 @@ var sections = []section{
 		{"download", "CHAT", "message output", "", "Save a photo or document to a new file"},
 	}},
 	{"Messages", "write", []command{
-		{"send", "CHAT", "", "text stdin file reply-to topic silent no-preview", "Send text or a file with an optional caption"},
-		{"reply", "CHAT", "message", "text stdin file topic silent no-preview", "Reply to one message with text or a file"},
-		{"edit", "CHAT", "message", "text stdin no-preview", "Replace text or a caption"},
+		{"send", "CHAT", "", "text stdin file format schedule reply-to topic silent no-preview", "Send or schedule text or a file with an optional caption"},
+		{"reply", "CHAT", "message", "text stdin file format schedule topic silent no-preview", "Send or schedule a reply with text or a file"},
+		{"edit", "CHAT", "message", "text stdin format no-preview", "Replace text or a caption"},
 		{"forward", "CHAT", "message to", "topic silent", "Forward one message to another chat"},
 		{"react", "CHAT", "message", "emoji remove", "Set an emoji or remove your reactions"},
 		{"pin", "CHAT", "message", "silent", "Pin a message"},
@@ -73,6 +73,20 @@ var sections = []section{
 		{"test startgroup", "BOT", "group", "payload fresh expect no-wait", "Add and verify a bot, optionally start it"},
 		{"test send", "BOT", "text", "group topic expect no-wait", "Send and check a bot reply"},
 		{"test press", "BOT", "message button", "group topic expect no-wait", "Press a callback and check the response"},
+	}},
+	{"Scheduled messages and drafts", "read", []command{
+		{"scheduled list", "CHAT", "", "limit", "List queued messages and their scheduled IDs"},
+		{"draft get", "CHAT", "", "", "Read the chat draft"},
+	}},
+	{"Manage scheduled messages and drafts", "write", []command{
+		{"scheduled send-now", "CHAT", "message", "", "Immediately send a queued message by scheduled ID"},
+		{"scheduled cancel", "CHAT", "message", "confirm", "Cancel a queued message by scheduled ID, requires --confirm to execute"},
+		{"draft set", "CHAT", "", "text stdin format no-preview", "Replace the chat draft with --text or --stdin"},
+		{"draft clear", "CHAT", "", "confirm", "Clear the chat draft, requires --confirm to execute"},
+	}},
+	{"Bulk messages", "write", []command{
+		{"bulk forward", "CHAT", "messages to", "topic silent", "Forward specific messages in order to another chat"},
+		{"bulk delete", "CHAT", "messages", "revoke confirm", "Delete specific messages, requires --confirm to execute"},
 	}},
 }
 

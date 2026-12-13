@@ -52,7 +52,12 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"group create": "--title secret --user @Alice", "invite join": "t.me/+secret",
 		"invite check": "t.me/+secret", "test start": "@ExampleBot --payload secret",
 		"test startgroup": "@ExampleBot --group=-50", "test send": "@ExampleBot --text secret",
-		"test press": "@ExampleBot --message 3 --button secret",
+		"test press":     "@ExampleBot --message 3 --button secret",
+		"scheduled list": "@Alice --limit 4", "scheduled send-now": "me --message 7",
+		"scheduled cancel": "me --message 7", "draft get": "@Alice",
+		"draft set": "me --text **secret** --format markdown", "draft clear": "me",
+		"bulk forward": "-123 --messages 5,6 --to @Forum --topic 8 --silent",
+		"bulk delete":  "-123 --messages 7,8 --revoke",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {
