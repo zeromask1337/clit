@@ -94,6 +94,7 @@ type Answer struct {
 }
 
 type Result struct {
+	MediaResult
 	OK         bool      `json:"ok"`
 	Error      string    `json:"error,omitempty"`
 	Step       string    `json:"step,omitempty"`
@@ -128,6 +129,7 @@ type API interface {
 	Directory
 	Messaging
 	ChatManagement
+	MediaAPI
 	Resolve(context.Context, string) (Peer, error)
 	History(context.Context, Peer, int) ([]Message, error)
 	Get(context.Context, Peer, int) (Message, error)

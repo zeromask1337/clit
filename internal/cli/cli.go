@@ -47,9 +47,9 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.BoolVar(&opt.login.TestApp, "test-app", false, "Use Telegram's limited sample app on real Telegram (local test build)")
 	f.StringVar(&r.Target, "chat", "", "Use this chat in place of the positional CHAT")
 	f.StringVar(&r.Group, "group", "", "Bot test group username or signed ID")
-	f.StringVar(&r.Text, "text", "", "Literal message text or file caption")
+	f.StringVar(&r.Text, "text", "", "Literal message text, caption or poll question")
 	stdin := f.Bool("stdin", false, "Read text from stdin, preserving newlines, instead of --text")
-	f.StringVar(&r.File, "file", "", "Upload a local file as a document")
+	f.StringVar(&r.File, "file", "", "Local upload path (repeat for media album)")
 	f.StringVar(&r.Output, "output", "", "New local file path, never overwritten")
 	f.StringVar(&r.To, "to", "", "Destination chat for a forward")
 	f.StringVar(&r.From, "from", "", "Only messages from this sender")
@@ -67,7 +67,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.BoolVar(&r.Remove, "remove", false, "Clear your reactions")
 	f.BoolVar(&r.Silent, "silent", false, "Request silent delivery")
 	f.BoolVar(&r.NoPreview, "no-preview", false, "Suppress link previews")
-	f.BoolVar(&r.Confirm, "confirm", false, "Confirm deletion or leaving a chat")
+	f.BoolVar(&r.Confirm, "confirm", false, "Confirm deletion, leaving a chat or stopping a poll")
 	f.BoolVar(&r.Revoke, "revoke", false, "Delete for everyone, required in supergroups and channels")
 	f.StringVar(&r.Button, "button", "", "Exact callback label")
 	f.StringVar(&r.Payload, "payload", "", "Bot start payload")
@@ -80,6 +80,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.BoolVar(&r.DryRun, "dry-run", false, "Validate and preview offline without a session")
 	f.DurationVar(&r.Timeout, "timeout", 10*time.Second, "Operation timeout (default 10s, maximum 5m)")
 	f.IntVar(&r.Limit, "limit", 10, "Maximum results (1–100, default 10)")
+	mediaFlags(f, r)
 	h := f.BoolP("help", "h", false, "")
 	version := f.Bool("version", false, "")
 	normalized, err := normalizeArgs(f, args)
@@ -87,6 +88,9 @@ func parseInput(args []string, in io.Reader) (options, error) {
 		return opt, err
 	}
 	if err := f.ParseAll(normalized, func(flag *pflag.Flag, value string) error {
+		if flag.Name == "poll-answer" || flag.Name == "poll-choice" || flag.Changed && flag.Name == "file" {
+			return appendMediaFlag(f, r, flag.Name, value)
+		}
 		if flag.Changed {
 			return fmt.Errorf("duplicate --%s", flag.Name)
 		}
@@ -129,6 +133,9 @@ func parseInput(args []string, in io.Reader) (options, error) {
 		return opt, errors.New("unknown command, try clit --help")
 	}
 	name := cmd.name
+	if name != "media album" && len(r.AlbumFiles) > 0 {
+		return opt, errors.New("duplicate --file")
+	}
 	a = a[consumed:]
 	flags := cmd.flags(effect)
 	var bad error

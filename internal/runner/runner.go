@@ -30,6 +30,7 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 			res.Preview = "add " + r.Target + " to " + r.Group + " + verify"
 		}
 		res.Preview += r.previewDetails()
+		res.Preview += r.mediaPreview()
 		res.finish(start, nil)
 		return
 	}
@@ -43,6 +44,9 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 	}
 	var err error
 	switch r.Op {
+	case "media photo", "media voice", "media album", "poll create", "poll vote", "poll results", "poll stop":
+		res.Action = r.Op
+		err = res.media(ctx, api, r, step)
 	case "check", "join":
 		step(r.Op)
 		hash, _ := InviteHash(r.Target)

@@ -74,6 +74,19 @@ var sections = []section{
 		{"test send", "BOT", "text", "group topic expect no-wait", "Send and check a bot reply"},
 		{"test press", "BOT", "message button", "group topic expect no-wait", "Press a callback and check the response"},
 	}},
+	{"Media", "write", []command{
+		{"media photo", "CHAT", "file", "text stdin reply-to topic silent media-spoiler", "Send a JPEG or PNG as a photo"},
+		{"media voice", "CHAT", "file", "text stdin reply-to topic silent", "Send an Ogg Opus recording as a voice note"},
+		{"media album", "CHAT", "file", "text stdin reply-to topic silent media-spoiler", "Send 2–10 photos as one album, repeating --file in order"},
+	}},
+	{"Polls", "write", []command{
+		{"poll create", "CHAT", "poll-answer", "text stdin poll-multiple poll-public reply-to topic silent", "Ask a question with --text or --stdin and repeat --poll-answer for each answer"},
+		{"poll vote", "CHAT", "message poll-choice", "topic", "Vote by answer number from poll results, starting at 1"},
+		{"poll stop", "CHAT", "message", "topic confirm", "Permanently close a poll, requires --confirm to execute"},
+	}},
+	{"Poll results", "read", []command{
+		{"poll results", "CHAT", "message", "topic", "Show numbered answers and visible vote counts"},
+	}},
 }
 
 // Select the longest command path from the same catalog used for help.
@@ -112,7 +125,7 @@ func (c command) usage(f *pflag.FlagSet) string {
 	for _, name := range strings.Fields(c.required + " " + c.optional) {
 		flag := "--" + name
 		switch name {
-		case "limit", "offset":
+		case "limit", "offset", "poll-choice":
 			flag += " N"
 		case "message", "before", "after", "topic", "reply-to":
 			flag += " ID"
@@ -122,7 +135,7 @@ func (c command) usage(f *pflag.FlagSet) string {
 			flag += " PEER"
 		case "file", "output":
 			flag += " PATH"
-		case "query", "expect":
+		case "query", "expect", "poll-answer":
 			flag += " TEXT"
 		default:
 			if f.Lookup(name).Value.Type() != "bool" {

@@ -52,7 +52,14 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"group create": "--title secret --user @Alice", "invite join": "t.me/+secret",
 		"invite check": "t.me/+secret", "test start": "@ExampleBot --payload secret",
 		"test startgroup": "@ExampleBot --group=-50", "test send": "@ExampleBot --text secret",
-		"test press": "@ExampleBot --message 3 --button secret",
+		"test press":   "@ExampleBot --message 3 --button secret",
+		"media photo":  "me --file ./secret.jpg --text secret --media-spoiler",
+		"media voice":  "@Alice --file ./secret.ogg --reply-to 3",
+		"media album":  "-123 --file ./secret.jpg --file ./secret.png --silent",
+		"poll create":  "@Forum --topic 2 --text secret --poll-answer secret1 --poll-answer secret2",
+		"poll vote":    "@Forum --message 12 --poll-choice 2",
+		"poll results": "@Forum --message 12 --topic 2",
+		"poll stop":    "@Forum --message 12",
 	}
 	for _, cmd := range info.Commands {
 		if cmd.Effect == "local" {
