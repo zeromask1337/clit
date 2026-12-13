@@ -34,7 +34,7 @@ var sections = []section{
 		{"contacts", "", "", "query offset limit", "List saved contacts without phone numbers"},
 		{"find", "", "query", "limit", "Search Telegram for users and public chats"},
 		{"members", "CHAT", "", "query offset limit", "List visible participants"},
-		{"topics", "CHAT", "", "query limit", "List forum topics"},
+		{"topics", "CHAT", "", "query cursor limit", "List forum topics with a page cursor"},
 		{"history", "CHAT", "", "before after topic limit", "Read a page of messages, newest first"},
 		{"get", "CHAT", "message", "", "Fetch one message"},
 		{"search", "CHAT", "query", "from topic before limit", "Search messages in one chat"},
@@ -73,6 +73,19 @@ var sections = []section{
 		{"test startgroup", "BOT", "group", "payload fresh expect no-wait", "Add and verify a bot, optionally start it"},
 		{"test send", "BOT", "text", "group topic expect no-wait", "Send and check a bot reply"},
 		{"test press", "BOT", "message button", "group topic expect no-wait", "Press a callback and check the response"},
+	}},
+	{"Forums", "write", []command{
+		{"forum enable", "CHAT", "", "", "Enable topics in a supergroup"},
+		{"forum disable", "CHAT", "", "confirm", "Disable topics for the supergroup, requires --confirm to execute"},
+		{"topic create", "CHAT", "title", "topic-color topic-icon", "Create a topic and return its ID"},
+		{"topic edit", "CHAT", "topic", "title topic-icon", "Change a topic title or custom icon"},
+		{"topic close", "CHAT", "topic", "", "Close a topic to new messages"},
+		{"topic reopen", "CHAT", "topic", "", "Reopen a closed topic"},
+		{"topic pin", "CHAT", "topic", "", "Pin a topic in the forum list"},
+		{"topic unpin", "CHAT", "topic", "", "Unpin a topic from the forum list"},
+		{"topic hide", "CHAT", "topic", "", "Hide General (--topic 1)"},
+		{"topic unhide", "CHAT", "topic", "", "Show General (--topic 1)"},
+		{"topic delete", "CHAT", "topic", "confirm", "Delete a topic and its history for everyone, requires --confirm to execute"},
 	}},
 }
 

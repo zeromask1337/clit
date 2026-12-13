@@ -43,7 +43,6 @@ type Directory interface {
 	Contacts(ctx context.Context, query string, offset, limit int) ([]Peer, error)
 	Find(ctx context.Context, query string, limit int) ([]Peer, error)
 	Members(ctx context.Context, chat Peer, query string, offset, limit int) ([]Peer, error)
-	Topics(ctx context.Context, chat Peer, query string, limit int) ([]Topic, error)
 }
 
 type MessageQuery struct {
