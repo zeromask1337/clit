@@ -37,7 +37,7 @@ func Watch(ctx context.Context, api API, events *Events, r Request, emit func(Re
 		return err
 	}
 	cancel()
-	sub, unsubscribe := events.subscribe(peer.ID, filter.sender)
+	sub, unsubscribe := events.listen(peer.ID, filter.sender, r.Changes)
 	defer unsubscribe()
 	send := func(event string, msg *Message) error {
 		frame := Result{OK: true, Action: "watch", Chat: peer.ID, Event: event, Message: msg, MS: time.Since(start).Milliseconds()}
@@ -57,16 +57,17 @@ func Watch(ctx context.Context, api API, events *Events, r Request, emit func(Re
 			return ctx.Err()
 		case <-sub.gap:
 			return errors.New("watch lost updates, reconcile with history before restarting")
-		case msg := <-sub.messages:
-			msg = msg.InForum(peer)
-			if !filter.accepts(msg, false) {
+		case incoming := <-sub.messages:
+			msg := incoming.message
+			if incoming.kind == "message" || incoming.kind == "edit" {
+				msg = msg.InForum(peer)
+				if !filter.accepts(msg, false) {
+					continue
+				}
+			} else if msg.ID <= r.After {
 				continue
 			}
-			event := "message"
-			if msg.Edited {
-				event = "edit"
-			}
-			if err := send(event, &msg); err != nil {
+			if err := send(incoming.kind, &msg); err != nil {
 				return err
 			}
 			n++

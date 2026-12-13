@@ -55,18 +55,24 @@ func buttons(markup tg.ReplyMarkupClass) []runner.Button {
 	return result
 }
 
+func reactionCounts(reactions tg.MessageReactions) []runner.Reaction {
+	var counts []runner.Reaction
+	for _, raw := range reactions.Results {
+		if emoji, ok := raw.Reaction.(*tg.ReactionEmoji); ok {
+			_, chosen := raw.GetChosenOrder()
+			counts = append(counts, runner.Reaction{Emoji: emoji.Emoticon, Count: raw.Count, Chosen: chosen})
+		}
+	}
+	return counts
+}
+
 func message(raw tg.MessageClass) (runner.Message, bool) {
 	switch m := raw.(type) {
 	case *tg.Message:
 		out := runner.Message{ID: m.ID, Chat: peerID(m.PeerID), From: peerID(m.FromID), Out: m.Out, Text: m.Message,
 			Date: m.Date, Pinned: m.Pinned, Buttons: buttons(m.ReplyMarkup), Edited: m.EditDate != 0}
 		out.Media, _ = media(m.Media)
-		for _, raw := range m.Reactions.Results {
-			if emoji, ok := raw.Reaction.(*tg.ReactionEmoji); ok {
-				_, chosen := raw.GetChosenOrder()
-				out.Reactions = append(out.Reactions, runner.Reaction{Emoji: emoji.Emoticon, Count: raw.Count, Chosen: chosen})
-			}
-		}
+		out.Reactions = reactionCounts(m.Reactions)
 		if m.FromID == nil && (out.Chat > 0 || m.Post) && !m.Out {
 			out.From = out.Chat
 		}
@@ -116,6 +122,14 @@ func Options(dir string, account int64, bus *runner.Events) user.Options {
 				var raw tg.MessageClass
 				edit := false
 				switch v := u.(type) {
+				case *tg.UpdateDeleteChannelMessages:
+					for _, id := range v.Messages {
+						bus.Delete(channelID(v.ChannelID), id)
+					}
+					continue
+				case *tg.UpdateMessageReactions:
+					bus.Reactions(peerID(v.Peer), v.MsgID, v.TopMsgID, reactionCounts(v.Reactions))
+					continue
 				case *tg.UpdateNewMessage:
 					raw = v.Message
 				case *tg.UpdateNewChannelMessage:

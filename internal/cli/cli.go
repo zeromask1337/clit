@@ -75,6 +75,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.IntVar(&r.Topic, "topic", 0, "Forum topic ID (destination topic for forwarding)")
 	f.StringVar(&r.Expect, "expect", "", "Match a case-sensitive substring")
 	f.BoolVar(&r.NoWait, "no-wait", false, "Return after the bot action acknowledgement")
+	f.BoolVar(&r.Changes, "changes", false, "Include reaction counts and channel or supergroup deletions, without sender, topic or text filters")
 	f.BoolVar(&r.Fresh, "fresh", false, "Require a new bot membership")
 	f.BoolVar(&r.Debug, "debug", false, "Include stage timings")
 	f.BoolVar(&r.DryRun, "dry-run", false, "Validate and preview offline without a session")

@@ -6,7 +6,7 @@ import (
 )
 
 func TestWatchCount(t *testing.T) {
-	for _, args := range []string{"watch @Forum --limit 0", "watch @Forum --limit 101", "watch @Forum --limit -1", "watch @Forum --before 1", "watch @Forum --from /no", "watch", "wait @Forum --limit 1"} {
+	for _, args := range []string{"watch @Forum --changes --from @Alice", "watch @Forum --changes --topic 1", "watch @Forum --changes --expect test", "watch @Forum --limit 0", "watch @Forum --limit 101", "watch @Forum --limit -1", "watch @Forum --before 1", "watch @Forum --from /no", "watch", "wait @Forum --limit 1"} {
 		if _, err := parse(strings.Fields(args)); err == nil {
 			t.Errorf("accepted %q", args)
 		}

@@ -40,7 +40,7 @@ var sections = []section{
 		{"search", "CHAT", "query", "from topic before limit", "Search messages in one chat"},
 		{"search-all", "", "query", "limit", "Search messages across chats"},
 		{"wait", "CHAT", "", "from expect topic after", "Wait for one incoming message"},
-		{"watch", "CHAT", "", "from expect topic after limit", "Stream incoming messages and edits as JSON Lines until interrupted or limited. Timeout covers setup"},
+		{"watch", "CHAT", "", "from expect topic after limit changes", "Stream incoming messages and edits as JSON Lines until interrupted or limited. Timeout covers setup"},
 		{"invite check", "LINK", "", "", "Preview a private invitation"},
 	}},
 	{"Files", "local-write", []command{

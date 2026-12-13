@@ -14,14 +14,24 @@ type Events struct {
 	listeners map[*subscription]struct{}
 }
 
+type event struct {
+	kind    string
+	message Message
+}
+
 type subscription struct {
 	chat, sender int64
-	messages     chan Message
+	changes      bool
+	messages     chan event
 	gap          chan struct{}
 }
 
 func (e *Events) subscribe(chat, sender int64) (*subscription, func()) {
-	s := &subscription{chat, sender, make(chan Message, 64), make(chan struct{}, 1)}
+	return e.listen(chat, sender, false)
+}
+
+func (e *Events) listen(chat, sender int64, changes bool) (*subscription, func()) {
+	s := &subscription{chat: chat, sender: sender, changes: changes, messages: make(chan event, 64), gap: make(chan struct{}, 1)}
 	e.mu.Lock()
 	if e.listeners == nil {
 		e.listeners = make(map[*subscription]struct{})
@@ -52,14 +62,35 @@ func (e *Events) Publish(m Message) {
 	if m.Out || m.From == 0 {
 		return
 	}
+	kind := "message"
+	if m.Edited {
+		kind = "edit"
+	}
+	e.publish(kind, m, false)
+}
+
+// Changes lack a reliable sender or message body. They must never satisfy
+// a bot assertion or be routed to a different chat by a bare message ID.
+func (e *Events) Delete(chat int64, id int) {
+	e.publish("delete", Message{Chat: chat, ID: id}, true)
+}
+
+func (e *Events) Reactions(chat int64, id, topic int, counts []Reaction) {
+	e.publish("reactions", Message{Chat: chat, ID: id, Topic: topic, Reactions: counts}, true)
+}
+
+func (e *Events) publish(kind string, m Message, change bool) {
+	if m.Chat == 0 || m.ID <= 0 {
+		return
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for s := range e.listeners {
-		if m.Chat != s.chat || (s.sender != 0 && m.From != s.sender) {
+		if (change && !s.changes) || m.Chat != s.chat || (s.sender != 0 && m.From != s.sender) {
 			continue
 		}
 		select {
-		case s.messages <- m:
+		case s.messages <- event{kind, m}:
 		default:
 			s.signalGap()
 		}
@@ -100,8 +131,8 @@ func (s *subscription) wait(ctx context.Context, api API, peer Peer, f match) (*
 				return nil, ErrTimeout
 			}
 			return nil, ctx.Err()
-		case m := <-s.messages:
-			m = m.InForum(peer)
+		case incoming := <-s.messages:
+			m := incoming.message.InForum(peer)
 			if f.accepts(m, false) {
 				return &m, nil
 			}

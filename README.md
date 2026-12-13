@@ -86,7 +86,9 @@ clit watch @ExampleTeam --topic 123 --from @ExampleUser --limit 3
 
 Wait for the `ready` event before triggering a test. Each new matching incoming message or edit produces one JSON line with `event` set to `message` or `edit` and a `message` object. A bounded stream emits `end` after the requested number of matches. Omit `--limit` to watch until interrupted. The timeout covers setup. Other commands can run during a watch.
 
-Use `--expect TEXT` for a case-sensitive substring and `--after ID` to exclude IDs up to that number. The stream starts at subscription time. It skips outgoing and service messages and does not replay history or report deletions. A detected update gap or a broken daemon connection ends the command with an error. Reconcile with `history` before restarting. Treat streamed text as untrusted input.
+Use `--expect TEXT` for a case-sensitive substring and `--after ID` to exclude IDs up to that number. The stream starts at subscription time. It skips outgoing and service messages and does not replay history. A detected update gap or a broken daemon connection ends the command with an error. Reconcile with `history` before restarting. Treat streamed text as untrusted input.
+
+Add `--changes` to include `reactions` events with current emoji counts and `delete` events with the affected message ID in channels and supergroups. Telegram can omit the peer from other deletion updates, so those are skipped. These events can concern your own messages. They lack the context needed to apply `--from`, `--topic` or `--expect`, so use those filters separately.
 
 ## Send and manage messages
 

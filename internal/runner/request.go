@@ -27,6 +27,7 @@ type Request struct {
 	Topic   int
 	Expect  string
 	Fresh   bool
+	Changes bool
 	NoWait  bool
 	DryRun  bool
 	Debug   bool
@@ -137,6 +138,9 @@ func (r *Request) Normalize() error {
 		if id < 0 || id > math.MaxInt32 {
 			return errors.New("IDs and offsets must be between 0 and 2147483647")
 		}
+	}
+	if r.Changes && (r.Op != "watch" || r.From != "" || r.Topic != 0 || r.Expect != "") {
+		return errors.New("--changes requires watch without --from, --topic or --expect")
 	}
 	if r.Before != 0 && r.After != 0 {
 		return errors.New("choose --before or --after")
