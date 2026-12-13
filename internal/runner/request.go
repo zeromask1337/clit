@@ -17,12 +17,6 @@ import (
 // Request is shared by the CLI and the local daemon. Only validated requests
 // can reach a Telegram client.
 type Request struct {
-	ForumsOptions
-	PlatformOptions
-	GroupsOptions
-	InboxOptions
-	MessagingOptions
-	MediaOptions
 	Op      string
 	Target  string
 	Group   string
@@ -48,8 +42,14 @@ type Request struct {
 	File, Output                               string
 	Silent, NoPreview, Remove, Confirm, Revoke bool
 
-	ChannelsOptions
 	AccountOptions
+	ChannelsOptions
+	ForumsOptions
+	GroupsOptions
+	InboxOptions
+	MediaOptions
+	MessagingOptions
+	PlatformOptions
 }
 
 var (
@@ -160,29 +160,20 @@ func (r *Request) Normalize() error {
 	if len(r.Query) > 4096 || len(r.Expect) > 16384 || len(r.Button) > 4096 {
 		return errors.New("query, expectation or button too long")
 	}
-	if r.isForum() {
-		return r.validateForum()
-	}
-	if r.ForumsOptions != (ForumsOptions{}) {
-		return errors.New("topic appearance options require topic create or topic edit")
-	}
-	if r.isPlatform() {
-		return r.validatePlatform()
-	}
-	if r.PlatformOptions != (PlatformOptions{}) {
-		return errors.New("unexpected platform options")
-	}
-	if r.isChannelCommand() {
-		return r.normalizeChannel()
-	}
-	if r.ChannelsOptions != (ChannelsOptions{}) {
+	// Validate options shared across the wire before any feature can
+	// return early. A malformed request must not silently lose a filter,
+	// a scheduling instruction or an account change.
+	switch {
+	case r.AccountOptions != (AccountOptions{}) && !r.accountCommand():
+		return errors.New("unexpected account options")
+	case r.ChannelsOptions != (ChannelsOptions{}) && !r.isChannelCommand():
 		return errors.New("unexpected channel options")
-	}
-	if r.groupsCommand() {
-		return r.validateGroups()
-	}
-	if r.GroupsOptions != (GroupsOptions{}) {
+	case r.ForumsOptions != (ForumsOptions{}) && !r.isForum():
+		return errors.New("topic appearance options require topic create or topic edit")
+	case r.GroupsOptions != (GroupsOptions{}) && !r.groupsCommand():
 		return errors.New("unexpected group or invite options")
+	case r.PlatformOptions != (PlatformOptions{}) && !r.isPlatform():
+		return errors.New("unexpected platform options")
 	}
 	if err := r.validateInbox(); err != nil {
 		return err
@@ -193,13 +184,23 @@ func (r *Request) Normalize() error {
 	if err := r.validateMediaOptions(); err != nil {
 		return err
 	}
+	switch {
+	case r.accountCommand():
+		return r.validateAccount()
+	case r.isChannelCommand():
+		return r.normalizeChannel()
+	case r.isForum():
+		return r.validateForum()
+	case r.groupsCommand():
+		return r.validateGroups()
+	case r.mediaCommand():
+		return r.validateMedia()
+	case r.isPlatform():
+		return r.validatePlatform()
+	}
 	switch r.Op {
 	case "folder list", "folder create", "folder update", "folder delete", "chat pin", "chat unpin":
 		return r.validateInboxAction()
-	case "media photo", "media voice", "media album", "poll create", "poll vote", "poll results", "poll stop":
-		return r.validateMedia()
-	case "account show", "account update", "account username", "account blocked", "account block", "account unblock", "privacy get", "privacy set", "logout":
-		return r.validateAccount()
 	case "check", "join":
 		if _, err := InviteHash(r.Target); err != nil {
 			return err

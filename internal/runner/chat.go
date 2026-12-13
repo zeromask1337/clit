@@ -23,11 +23,15 @@ func (r Request) action() string {
 
 // Include routing details but never echo bodies, private invitations or paths.
 func (r Request) previewDetails() string {
-	if r.isPlatform() {
-		return r.platformPreview()
-	}
-	if r.isChannelCommand() {
+	switch {
+	case r.accountCommand():
+		return r.accountPreview()
+	case r.isChannelCommand():
 		return r.channelPreviewDetails()
+	case r.groupsCommand():
+		return r.groupsPreview()
+	case r.isPlatform():
+		return r.platformPreview()
 	}
 	var details strings.Builder
 	if r.File != "" {
@@ -73,13 +77,12 @@ func (r Request) previewDetails() string {
 		details.WriteString(" silently")
 	}
 	details.WriteString(r.messagingPreview())
-	return details.String() + r.inboxPreview()
+	details.WriteString(r.inboxPreview())
+	details.WriteString(r.mediaPreview())
+	return details.String()
 }
 
 func (res *Result) chat(ctx context.Context, api API, events *Events, r Request, step func(string)) error {
-	if r.isForum() {
-		return res.forum(ctx, api, r, step)
-	}
 	var err error
 	switch r.Op {
 	case "folder list", "folder create", "folder update", "folder delete", "chat pin", "chat unpin":

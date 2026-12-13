@@ -79,6 +79,14 @@ func (r Request) validateMediaOptions() error {
 	return nil
 }
 
+func (r Request) mediaCommand() bool {
+	switch r.Op {
+	case "media photo", "media voice", "media album", "poll create", "poll vote", "poll results", "poll stop":
+		return true
+	}
+	return false
+}
+
 func (r Request) validateMedia() error {
 	if !validPeer(r.Target) {
 		return errors.New("expected me, a username or signed chat ID")

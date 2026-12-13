@@ -6,6 +6,24 @@ Control Telegram from a terminal or coding agent as a signed-in **user**. Find a
 
 Data commands print one JSON object, except for `watch`, which streams JSON Lines. A local daemon per profile keeps the MTProto connection warm. Use [the agent skill](skills/clit/SKILL.md) for automation or run `clit commands` for the machine-readable command catalog.
 
+## What's in 1.0
+
+Start with the [upgrade guide](docs/upgrade.md) if you have a daemon from a previous version. The [GitHub release](https://github.com/zeromask1337/clit/releases/tag/v1.0.0) includes macOS and Linux binaries for arm64 and amd64, plus SHA-256 checksums.
+
+| Guide | What you can do |
+| --- | --- |
+| [Messaging](docs/messaging.md) | Format text, schedule delivery, manage drafts, forward or delete several messages |
+| [Media and polls](docs/media.md) | Send photos, voice notes and albums, create polls, vote and check results |
+| [Groups](docs/groups.md) | Inspect membership, moderate users, grant admin rights and manage invite links and join requests |
+| [Channels](docs/channels.md) | Create channels and supergroups, configure public usernames and inspect statistics |
+| [Forums](docs/forums.md) | Enable forums, page through topics and manage topic names, visibility and pins |
+| [Account](docs/account.md) | Edit the profile, manage privacy and blocked users, and log out a profile |
+| [Inbox](docs/inbox.md) | Manage folders, pin chats and narrow searches by media type or date |
+| [Stories, calls, Stars and secret-chat requests](docs/platform.md) | Browse stories, check call history and group call participants, inspect Stars transactions and list observed secret-chat requests |
+| [Live updates](#stream-a-conversation) | Stream messages and edits as JSON Lines, with optional reactions and deletions |
+
+The CLI uses gotd's Telegram API over MTProto. Its catalog covers a subset of Telegram. Live voice and video, encrypted secret-chat messaging, and sending payments remain outside this release.
+
 ## Try it offline
 
 Build with Go 1.26 or newer on macOS or Linux.
@@ -222,7 +240,7 @@ Telegram may reject the shared app with [`API_ID_PUBLISHED_FLOOD`](https://core.
 
 ## Daemon and development
 
-The first data command starts the daemon automatically. `clit status` checks saved account metadata and the local socket, without making a Telegram call. Use `clit daemon start` to prewarm, `clit daemon run` for foreground operation and `clit daemon stop` to release the profile before another login or binary upgrade. Stopping keeps the login. Revoke a session through Telegram's Devices settings.
+The first data command starts the daemon automatically. `clit status` checks saved account metadata and the local socket, without making a Telegram call. Use `clit daemon start` to prewarm, `clit daemon run` for foreground operation and `clit daemon stop` to release the profile before another login or binary upgrade. Stopping keeps the login. Use `clit logout --confirm` to revoke the selected session and clear its saved login. You can also revoke access through Telegram’s Devices settings.
 
 Each profile serializes commands except for passive `wait` and `watch` listeners. The daemon uses [gotd](https://pkg.go.dev/github.com/gotd/td@v0.179.0/telegram/user) for MTProto, session management and update recovery. Tests subscribe before the action, with one bounded history reconciliation if the stream signals a gap.
 
@@ -232,5 +250,7 @@ go test -race ./...
 go test -tags telegramtest ./...
 go vet ./...
 ```
+
+Run `scripts/package.sh` to build macOS and Linux archives with checksums under `bin/release`.
 
 Tests run offline after dependency download. They use synthetic Telegram RPC responses, temporary files and real local Unix sockets. No Telegram account is required.

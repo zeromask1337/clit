@@ -97,11 +97,6 @@ type Answer struct {
 }
 
 type Result struct {
-	PlatformResult
-	GroupsResult
-	InboxResult
-	MessagingResult
-	MediaResult
 	OK         bool      `json:"ok"`
 	Error      string    `json:"error,omitempty"`
 	Step       string    `json:"step,omitempty"`
@@ -131,24 +126,30 @@ type Result struct {
 	Trace      []string  `json:"trace,omitempty"`
 	MS         int64     `json:"ms"`
 
-	ChannelsResult
 	AccountResult
+	ChannelsResult
+	GroupsResult
+	InboxResult
+	MediaResult
+	MessagingResult
+	PlatformResult
 }
 
 // API methods that mutate Telegram are only called by Execute after validation
 // and preview checks. A failed operation may still have changed server state.
 type API interface {
-	InboxAPI
 	Directory
 	Messaging
-	MessagingAPI
 	ChatManagement
-	ForumsAPI
-	PlatformAPI
-	ChannelsAPI
-	GroupsAPI
-	MediaAPI
 	AccountAPI
+	ChannelsAPI
+	ForumsAPI
+	GroupsAPI
+	InboxAPI
+	MediaAPI
+	MessagingAPI
+	PlatformAPI
+
 	Resolve(context.Context, string) (Peer, error)
 	History(context.Context, Peer, int) ([]Message, error)
 	Get(context.Context, Peer, int) (Message, error)

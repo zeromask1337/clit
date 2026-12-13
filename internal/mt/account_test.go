@@ -187,6 +187,7 @@ func TestAccountPrivacy(t *testing.T) {
 func TestAccountBlocklist(t *testing.T) {
 	bus := new(runner.Events)
 	writes := 0
+	acknowledge := false
 	client := fakeClient(bus, func(in bin.Encoder, out bin.Decoder) error {
 		switch r := in.(type) {
 		case *tg.ContactsGetBlockedRequest:
@@ -224,7 +225,11 @@ func TestAccountBlocklist(t *testing.T) {
 				t.Fatal("wrong block target")
 			}
 			writes++
-			out.(*tg.BoolBox).Bool = &tg.BoolFalse{}
+			if acknowledge {
+				out.(*tg.BoolBox).Bool = &tg.BoolTrue{}
+			} else {
+				out.(*tg.BoolBox).Bool = &tg.BoolFalse{}
+			}
 		default:
 			t.Fatalf("unexpected RPC %T", in)
 		}
@@ -254,6 +259,12 @@ func TestAccountBlocklist(t *testing.T) {
 	if res := runner.Execute(t.Context(), client, bus, r); res.OK || !strings.Contains(res.Error, "acknowledge") || writes != 2 {
 		t.Fatal(res)
 	}
+	acknowledge = true
+	res = runner.Execute(t.Context(), client, bus, r)
+	if !res.OK || res.Peer == nil || res.Peer.ID != 42 || writes != 3 {
+		t.Fatal(res)
+	}
+	checkAccountJSON(t, res)
 }
 
 func TestAccountLogoutRPC(t *testing.T) {

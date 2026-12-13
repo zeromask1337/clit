@@ -28,6 +28,15 @@ Use the project's `./bin/clit` when testing a local build, or the installed `cli
 - `read` sends a read receipt through `--message ID` or the latest message. `unread` only sets a marker. `mute`, `unmute`, `archive` and `unarchive` change the account. `delete` and `leave` require `--confirm`. Use `--revoke` only for authorized deletion for everyone.
 - `group create --title TITLE --user USER` creates a real group. Reuse the returned chat ID. `group add CHAT --user USER` checks membership and invites one user. For a public channel or supergroup use `join CHAT`. For private invitations use `invite check LINK` to inspect and `invite join LINK` to act. A pending request does not confirm membership.
 
+## More commands in 1.0
+
+- For rich text, drafts and scheduling, check `clit send --help` and `clit scheduled --help`. A `scheduled_id` identifies the queue entry. Use ordinary message IDs for live messages. After a partial bulk operation, inspect per-message results before retrying anything.
+- Use `media photo`, `media voice` and `media album` for native uploads. Check `poll results` before voting. Only upload files the user selected for the intended destination.
+- Use `folder list`, `chat pin` and `chat unpin` for the inbox. Message pins use `pin` and `unpin` with `--message`. Check the selected forum and topic ID before using `topic` actions.
+- Confirm the exact group, channel, member and permissions for moderation, admin grants, invite links, and public usernames. Treat exported invite URLs as credentials. Authorization to inspect a group does not include permission to change it.
+- Read `privacy get` before a change. Replacing rules can remove exceptions. Use `logout` only when the user requests ending that profile's session. Use `daemon stop` to disconnect while retaining login.
+- Use `story`, `call`, `stars` and `secret requests` for their documented inspection commands. Secret-chat requests only reflect what this daemon has observed. Keep personal information, transaction details and private links out of reports unless specifically requested.
+
 ## Bot tests
 
 Use `clit test start @ExampleBot --expect 'Welcome'` or `clit test send @ExampleBot --text '/menu'` for assertions. Use `clit test press @ExampleBot --message 42 --button Next --expect Done` with the returned reply ID and exact callback label. Preserve `--group` and `--topic`. For text keyboards use send. Inspect URL buttons separately.

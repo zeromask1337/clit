@@ -29,13 +29,7 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 		if r.Op == "startgroup" && r.Payload == "" {
 			res.Preview = "add " + r.Target + " to " + r.Group + " + verify"
 		}
-		if r.groupsCommand() {
-			res.Preview += r.groupsPreview()
-		} else {
-			res.Preview += r.previewDetails()
-		}
-		res.Preview += r.mediaPreview()
-		res.Preview += r.accountPreview()
+		res.Preview += r.previewDetails()
 		res.finish(start, nil)
 		return
 	}
@@ -49,12 +43,6 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 	}
 	var err error
 	switch r.Op {
-	case "media photo", "media voice", "media album", "poll create", "poll vote", "poll results", "poll stop":
-		res.Action = r.Op
-		err = res.media(ctx, api, r, step)
-	case "account show", "account update", "account username", "account blocked", "account block", "account unblock", "privacy get", "privacy set", "logout":
-		res.Action = r.Op
-		err = res.account(ctx, api, r, step)
 	case "check", "join":
 		step(r.Op)
 		hash, _ := InviteHash(r.Target)
@@ -67,13 +55,20 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 		err = res.test(ctx, api, events, r, step)
 	default:
 		res.Action = r.action()
-		if r.isPlatform() {
-			err = res.platform(ctx, api, events, r, step)
-		} else if r.isChannelCommand() {
+		switch {
+		case r.accountCommand():
+			err = res.account(ctx, api, r, step)
+		case r.isChannelCommand():
 			err = res.runChannel(ctx, api, r, step)
-		} else if r.groupsCommand() {
+		case r.isForum():
+			err = res.forum(ctx, api, r, step)
+		case r.groupsCommand():
 			err = res.groups(ctx, api, r, step)
-		} else {
+		case r.mediaCommand():
+			err = res.media(ctx, api, r, step)
+		case r.isPlatform():
+			err = res.platform(ctx, api, events, r, step)
+		default:
 			err = res.chat(ctx, api, events, r, step)
 		}
 	}

@@ -85,6 +85,14 @@ func (edit AccountEdit) validate() error {
 	return nil
 }
 
+func (r Request) accountCommand() bool {
+	switch r.Op {
+	case "account show", "account update", "account username", "account blocked", "account block", "account unblock", "privacy get", "privacy set", "logout":
+		return true
+	}
+	return false
+}
+
 func (r Request) validateAccount() error {
 	// Only the selected operation can consume a clearing flag or an edit.
 	if r.Op != "account update" && r.AccountEdit != (AccountEdit{}) ||
