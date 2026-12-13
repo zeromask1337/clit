@@ -1,0 +1,129 @@
+package runner
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"sync"
+)
+
+// Events buffers only the bot and chat under test. Handlers never wait on CLI
+// consumers, including while an RPC is still returning its acknowledgement.
+type Events struct {
+	mu        sync.Mutex
+	listeners map[*subscription]struct{}
+}
+
+type subscription struct {
+	chat, bot int64
+	messages  chan Message
+	gap       chan struct{}
+}
+
+func (e *Events) subscribe(chat, bot int64) (*subscription, func()) {
+	s := &subscription{chat, bot, make(chan Message, 64), make(chan struct{}, 1)}
+	e.mu.Lock()
+	if e.listeners == nil {
+		e.listeners = make(map[*subscription]struct{})
+	}
+	e.listeners[s] = struct{}{}
+	e.mu.Unlock()
+	return s, func() { e.mu.Lock(); delete(e.listeners, s); e.mu.Unlock() }
+}
+
+func (s *subscription) signalGap() {
+	select {
+	case s.gap <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Events) Gap(chat int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for s := range e.listeners {
+		if chat == 0 || s.chat == chat {
+			s.signalGap()
+		}
+	}
+}
+
+func (e *Events) Publish(m Message) {
+	if m.Out || m.From == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for s := range e.listeners {
+		if m.Chat != s.chat || m.From != s.bot {
+			continue
+		}
+		select {
+		case s.messages <- m:
+		default:
+			s.signalGap()
+		}
+	}
+}
+
+type match struct {
+	chat, bot             int64
+	after, topic, replyTo int
+	menu                  *Message
+	expect                string
+}
+
+func (f match) accepts(m Message, history bool) bool {
+	if m.Out || m.From != f.bot || m.Chat != f.chat || (f.topic != 0 && m.Topic != f.topic) {
+		return false
+	}
+	if !strings.Contains(m.Text, f.expect) {
+		return false
+	}
+	if f.menu != nil && m.ID == f.menu.ID {
+		return (history || m.Edited) && (f.menu.Text != m.Text || !reflect.DeepEqual(f.menu.Buttons, m.Buttons))
+	}
+	if m.ID <= f.after {
+		return false
+	}
+	// A top-level topic reference serves as the thread ID, not a direct reply.
+	return f.replyTo == 0 || m.ReplyTo == 0 || m.ReplyTo == f.replyTo || (m.Topic != 0 && m.ReplyTo == m.Topic)
+}
+
+func (s *subscription) wait(ctx context.Context, api API, peer Peer, f match) (*Message, error) {
+	// At most one history reconciliation per action, only on an explicit gap.
+	gap := s.gap
+	for {
+		select {
+		case <-ctx.Done():
+			if ctx.Err() == context.DeadlineExceeded {
+				return nil, ErrTimeout
+			}
+			return nil, ctx.Err()
+		case m := <-s.messages:
+			if f.accepts(m, false) {
+				return &m, nil
+			}
+		case <-gap:
+			gap = nil
+			messages, err := api.History(ctx, peer, 30)
+			if err != nil {
+				return nil, err
+			}
+			for _, m := range messages {
+				if f.accepts(m, true) {
+					return &m, nil
+				}
+			}
+			if f.menu != nil {
+				m, err := api.Get(ctx, peer, f.menu.ID)
+				if err != nil {
+					return nil, err
+				}
+				if f.accepts(m, true) {
+					return &m, nil
+				}
+			}
+		}
+	}
+}

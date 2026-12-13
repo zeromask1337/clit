@@ -1,0 +1,4 @@
+interface:
+  display_name: "clit"
+  short_description: "Test Telegram bots and group invitations with clit"
+  default_prompt: "Use $clit to test my Telegram bot in its designated test group."

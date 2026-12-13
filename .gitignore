@@ -1,0 +1,6 @@
+/bin/
+/clit
+.env
+.env.*
+.DS_Store
+/coverage.out
