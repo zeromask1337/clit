@@ -101,7 +101,7 @@ func (c *Client) Resolve(ctx context.Context, s string) (runner.Peer, error) {
 			}
 		}
 	} else {
-		p, err = c.peers.ResolveDomain(ctx, s)
+		p, err = c.resolveUsername(ctx, s)
 	}
 	if err != nil {
 		return runner.Peer{}, err
@@ -114,6 +114,31 @@ func (c *Client) Resolve(ctx context.Context, s string) (runner.Peer, error) {
 		return runner.Peer{}, errors.New("could not confirm signed-in user")
 	}
 	return peer, nil
+}
+
+// A username can be reassigned while the daemon is running. Resolve it
+// without the profile's day-long username cache, then remember the fresh
+// peer in the profile so subsequent signed-ID lookups can use its hash.
+func (c *Client) resolveUsername(ctx context.Context, name string) (peers.Peer, error) {
+	p, err := (peers.Options{}).Build(c.api).ResolveDomain(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	switch v := p.(type) {
+	case peers.User:
+		if v.Raw().Min {
+			return nil, errors.New("incomplete user lookup")
+		}
+		err = c.peers.Apply(ctx, []tg.UserClass{v.Raw()}, nil)
+	case peers.Channel:
+		if v.Raw().Min {
+			return nil, errors.New("incomplete channel lookup")
+		}
+		err = c.peers.Apply(ctx, nil, []tg.ChatClass{v.Raw()})
+	default:
+		return nil, errors.New("unexpected username owner")
+	}
+	return p, err
 }
 
 func (c *Client) Member(ctx context.Context, group, user runner.Peer) (bool, error) {
