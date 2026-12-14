@@ -621,3 +621,69 @@ func TestPinnedDialogCursor(t *testing.T) {
 		r.Cursor = res.NextCursor
 	}
 }
+
+func TestChannelReadVerifiesFalseAcknowledgement(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dialog *tg.Dialog
+		wantOK bool
+	}{
+		{"already read outgoing history", &tg.Dialog{Peer: &tg.PeerChannel{ChannelID: 90}, TopMessage: 10}, true},
+		{"newer unread messages", &tg.Dialog{Peer: &tg.PeerChannel{ChannelID: 90}, TopMessage: 12, ReadInboxMaxID: 10, UnreadCount: 2}, true},
+		{"still unread", &tg.Dialog{Peer: &tg.PeerChannel{ChannelID: 90}, TopMessage: 10, ReadInboxMaxID: 9, UnreadCount: 1}, false},
+		{"manual marker remains", &tg.Dialog{Peer: &tg.PeerChannel{ChannelID: 90}, TopMessage: 10, ReadInboxMaxID: 10, UnreadMark: true}, false},
+		{"stale snapshot", &tg.Dialog{Peer: &tg.PeerChannel{ChannelID: 90}, TopMessage: 9}, false},
+		{"wrong channel", &tg.Dialog{Peer: &tg.PeerChannel{ChannelID: 91}, TopMessage: 10, ReadInboxMaxID: 10}, false},
+		{"missing dialog", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads, checks := 0, 0
+			client := fakeClient(new(runner.Events), func(in bin.Encoder, out bin.Decoder) error {
+				switch r := in.(type) {
+				case *tg.ChannelsReadHistoryRequest:
+					reads++
+					if r.Channel.(*tg.InputChannel).ChannelID != 90 || r.MaxID != 10 {
+						t.Fatal(r)
+					}
+					out.(*tg.BoolBox).Bool = &tg.BoolFalse{}
+				case *tg.MessagesGetPeerDialogsRequest:
+					checks++
+					if len(r.Peers) != 1 || r.Peers[0].(*tg.InputDialogPeer).Peer.(*tg.InputPeerChannel).ChannelID != 90 {
+						t.Fatal(r)
+					}
+					if tc.dialog != nil {
+						out.(*tg.MessagesPeerDialogs).Dialogs = []tg.DialogClass{tc.dialog}
+					}
+				default:
+					t.Fatalf("unexpected call %T", in)
+				}
+				return nil
+			})
+			err := client.Read(t.Context(), runner.Peer{Kind: "supergroup", ID: channelID(90), Hash: 99}, 10)
+			if (err == nil) != tc.wantOK || reads != 1 || checks != 1 {
+				t.Fatalf("read: %v, writes: %d, checks: %d", err, reads, checks)
+			}
+		})
+	}
+}
+
+func TestGroupCreateReportsMissingInviteeAfterCreation(t *testing.T) {
+	bus := new(runner.Events)
+	client := fakeClient(bus, func(in bin.Encoder, out bin.Decoder) error {
+		if _, ok := in.(*tg.MessagesCreateChatRequest); !ok {
+			t.Fatalf("unexpected call after rejected invite: %T", in)
+		}
+		*out.(*tg.MessagesInvitedUsers) = tg.MessagesInvitedUsers{
+			Updates:         &tg.Updates{Chats: []tg.ChatClass{&tg.Chat{Title: "Hike", Creator: true, ID: 56}}},
+			MissingInvitees: []tg.MissingInvitee{{UserID: 73}},
+		}
+		return nil
+	})
+	r := chatRequest("group create", "")
+	r.User, r.Title = "@Alice", "Hike"
+	res := runner.Execute(t.Context(), client, bus, r)
+	if res.OK || res.Chat != -56 || res.Membership != "" || !slices.Equal(res.Done, []string{"created"}) ||
+		!strings.Contains(res.Error, "not added") {
+		t.Fatal(res)
+	}
+}

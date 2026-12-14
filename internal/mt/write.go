@@ -144,8 +144,23 @@ func (c *Client) Delete(ctx context.Context, p runner.Peer, id int, revoke bool)
 		if !revoke {
 			return errors.New("deleting in a channel or supergroup requires --revoke")
 		}
-		_, err := c.api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{Channel: channel(p), ID: []int{id}})
-		return messagingRPCError(err)
+		ch := channel(p)
+		result, err := c.api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{Channel: ch, ID: []int{id}})
+		if err != nil {
+			return messagingRPCError(err)
+		}
+		// The deleting session receives affectedMessages instead of a
+		// deletion update. Apply the confirmed change through gotd so
+		// sequence checks and watch subscribers see the same channel ID.
+		if result.Pts > 0 && result.PtsCount > 0 {
+			update := &tg.UpdateDeleteChannelMessages{
+				ChannelID: ch.ChannelID, Messages: []int{id}, Pts: result.Pts, PtsCount: result.PtsCount,
+			}
+			if err := c.apply(ctx, &tg.UpdateShort{Update: update}); err != nil {
+				return errors.New("message deleted but local updates failed, check history before continuing")
+			}
+		}
+		return nil
 	}
 	_, err := c.api.MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{ID: []int{id}, Revoke: revoke})
 	return messagingRPCError(err)

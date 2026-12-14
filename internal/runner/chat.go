@@ -251,10 +251,12 @@ func (res *Result) inviteUser(ctx context.Context, api API, chat Peer, r Request
 	if r.Op == "group create" {
 		step("create")
 		res.Chat, err = api.CreateGroup(ctx, r.Title, user)
+		if res.Chat != 0 {
+			res.Done = append(res.Done, "created")
+		}
 		if err != nil {
 			return err
 		}
-		res.Done = append(res.Done, "created")
 		chat = Peer{ID: res.Chat, Kind: "group"}
 	} else {
 		step("membership")

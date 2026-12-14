@@ -164,7 +164,9 @@ clit leave -12345 --dry-run
 
 `read` marks messages through the specified ID, or through the latest message when no ID is supplied. `unread` sets the dialog's unread marker. It cannot revoke read receipts. `mute` stays in effect until changed.
 
-`join` addresses a channel or supergroup. Inspect `membership` for a pending approval. `group create` creates a real private basic group and invites one user or bot. Reuse its signed `chat` ID. `group add` checks membership and verifies the invitation. Creating a group again makes another group. `leave` requires `--confirm` to execute.
+`join` addresses a channel or supergroup. Inspect `membership` for a pending approval. `leave` requires `--confirm` to execute.
+
+`group create` creates a private basic group and invites one user or bot. Telegram can create the group even if the invitation fails. If an error includes `"done":["created"]`, reuse the signed `chat` ID with `group add` to check membership and invite the user. Repeating `group create` would create a second group.
 
 ### Private invitations
 
