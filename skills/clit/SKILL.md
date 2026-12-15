@@ -39,7 +39,11 @@ Use the project's `./bin/clit` when testing a local build, or the installed `cli
 
 ## Statistics
 
-Use `clit channel stats CHAT` for the current period. For a requested archive, `clit stats collect CHAT` saves one poll and `clit stats serve CHAT --interval 24h` keeps polling in the foreground. Use `clit stats status` to check saved coverage offline. Pass the same `--db PATH` on each command for a custom archive. A live `stats import-tgstat` uses TGSTAT_TOKEN and API quota. Use it only for requested imports. A saved daily JSON response can be imported offline with the verified signed chat ID and `--file PATH`.
+Use `clit channel stats CHAT` for the current admin reporting period. `clit stats collect CHAT` saves one poll using that channel's configured mode, or counters only for an untracked channel. Use `clit stats list` for the tracking list and `clit stats status` for saved coverage. Both work offline. Pass the same `--db PATH` on each command for a custom archive.
+
+`clit stats track CHAT` adds a broadcast channel by signed ID. Use the default `stats` mode unless the user chooses `--archive content` for post text and metadata or `--archive full` for downloadable media too. A running collector picks up changes. Use `clit stats update CHAT --archive MODE` to change the mode or `clit stats untrack CHAT` to stop tracking and keep the archive. `clit stats serve` polls only the tracking list in the foreground. An explicit `stats serve CHAT` limits the process to one chat.
+
+A live `stats import-tgstat` uses TGSTAT_TOKEN and API quota. Use it only for requested imports. A saved daily JSON response can be imported offline with the verified signed chat ID and `--file PATH`.
 
 ## Bot tests
 

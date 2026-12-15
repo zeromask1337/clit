@@ -17,17 +17,17 @@ import (
 	"github.com/spf13/pflag"
 )
 
-// File locations, credentials and scheduling are local to the caller. The
-// daemon handles just one bounded Telegram read per collection.
+// File locations, credentials and scheduling are local to the caller.
 type statsOptions struct {
-	db, start, end string
-	interval       time.Duration
-	query          stats.TGStatQuery
+	db, start, end, archive string
+	interval                time.Duration
+	query                   stats.TGStatQuery
 }
 
 func (o *statsOptions) flags(f *pflag.FlagSet) {
 	f.StringVar(&o.db, "db", "", "SQLite archive path (default stats.sqlite in this profile)")
-	f.DurationVar(&o.interval, "interval", 24*time.Hour, "Wait between successful collections (default 24h, minimum 1s)")
+	f.DurationVar(&o.interval, "interval", 24*time.Hour, "Wait between polls (1h for the list, 24h for a single chat, minimum 1s)")
+	f.StringVar(&o.archive, "archive", stats.Stats, "Per-channel mode (stats by default, content adds posts, full adds media files)")
 	f.StringVar(&o.start, "start-date", "", "First day for a live TGStat import (YYYY-MM-DD, inclusive)")
 	f.StringVar(&o.end, "end-date", "", "Last day for a live TGStat import (YYYY-MM-DD, inclusive)")
 	f.StringVar(&o.query.Metric, "metric", "both", "Live TGStat data to import (subscribers, views or both)")
@@ -40,14 +40,23 @@ func (o *statsOptions) validate(r runner.Request, f *pflag.FlagSet) error {
 	if strings.ContainsRune(o.db, 0) || o.db != "" && strings.TrimSpace(o.db) == "" {
 		return errors.New("invalid --db path")
 	}
-	if r.Op != "stats import-tgstat" {
-		return nil
-	}
 	if r.Timeout <= 0 || r.Timeout > 5*time.Minute {
 		return errors.New("timeout must be positive and at most 5m")
 	}
-	if !runner.ValidChannelTarget(r.Target) {
-		return errors.New("expected a channel username or signed ID")
+	if r.Op == "stats serve" && r.Target == "" && !f.Changed("interval") {
+		o.interval = time.Hour
+	}
+	if !stats.ValidMode(o.archive) {
+		return errors.New("--archive must be stats, content or full")
+	}
+	switch r.Op {
+	case "stats track", "stats update", "stats untrack", "stats import-tgstat":
+		if !runner.ValidChannelTarget(r.Target) {
+			return errors.New("expected a channel username or signed ID")
+		}
+	}
+	if r.Op != "stats import-tgstat" {
+		return nil
 	}
 	if r.File != "" {
 		if !strings.HasPrefix(r.Target, "-") || o.start != "" || o.end != "" || f.Changed("metric") {
@@ -85,11 +94,17 @@ func (opt options) runStats(ctx context.Context, p local.Profile, enc *json.Enco
 			}
 			return enc.Encode(runner.Result{OK: true, Preview: r.Op + " " + r.Target + method})
 		}
-		res := runner.Execute(ctx, nil, nil, r)
-		if r.Op == "stats serve" {
-			res.Preview += " every " + o.interval.String()
+		preview := strings.TrimSpace(r.Op + " " + r.Target)
+		switch r.Op {
+		case "stats serve":
+			if r.Target == "" {
+				preview += " tracked channels"
+			}
+			preview += " every " + o.interval.String()
+		case "stats track", "stats update":
+			preview += " archive " + o.archive
 		}
-		return enc.Encode(res)
+		return enc.Encode(runner.Result{OK: true, Preview: preview})
 	}
 	if r.Op == "stats import-tgstat" {
 		var cancel context.CancelFunc
@@ -109,17 +124,47 @@ func (opt options) runStats(ctx context.Context, p local.Profile, enc *json.Enco
 		}
 		return enc.Encode(statsEvent{Result: runner.Result{OK: true, Action: r.Op, Chat: chat}, DB: path, Source: "tgstat", DailyPoints: len(points)})
 	}
-	if r.Op == "stats status" {
+	if r.Op == "stats status" || r.Op == "stats list" {
 		db, path, err := o.open(ctx, p, true)
+		if r.Op == "stats list" && errors.Is(err, os.ErrNotExist) {
+			return enc.Encode(map[string]any{"ok": true, "db": path, "channels": []stats.Tracking{}})
+		}
 		if err != nil {
 			return err
 		}
 		defer db.Close()
+		if r.Op == "stats list" {
+			list, err := db.List(ctx)
+			if err != nil {
+				return err
+			}
+			return enc.Encode(map[string]any{"ok": true, "db": path, "channels": list})
+		}
 		coverage, err := db.Coverage(ctx)
 		if err != nil {
 			return err
 		}
 		return enc.Encode(map[string]any{"ok": true, "db": path, "coverage": coverage})
+	}
+	if r.Op == "stats update" || r.Op == "stats untrack" {
+		if _, err := os.Lstat(o.path(p)); errors.Is(err, os.ErrNotExist) {
+			return stats.ErrNotTracked
+		}
+		db, path, err := o.open(ctx, p, false)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		var t stats.Tracking
+		if r.Op == "stats untrack" {
+			t, err = db.Untrack(ctx, r.Target)
+		} else {
+			t, err = db.Update(ctx, r.Target, o.archive)
+		}
+		if err != nil {
+			return err
+		}
+		return trackingResult(enc, r.Op, path, t)
 	}
 	status, err := p.Status(ctx)
 	if err != nil {
@@ -128,25 +173,64 @@ func (opt options) runStats(ctx context.Context, p local.Profile, enc *json.Enco
 	if status.Account == 0 {
 		return errors.New("profile is not signed in, run clit login")
 	}
+	var chat int64
+	var name string
+	if r.Op == "stats track" {
+		inspect := r
+		inspect.Op = "channel inspect"
+		res, err := p.Call(ctx, inspect)
+		if err != nil {
+			return err
+		}
+		if !res.OK {
+			return errors.New(res.Error)
+		}
+		if res.Channel == nil || res.Channel.Kind != "channel" {
+			return errors.New("tracking requires a broadcast channel")
+		}
+		chat, name = res.Chat, res.Channel.Username
+		if !strings.HasPrefix(r.Target, "-") {
+			name = r.Target
+		}
+	}
 	db, path, err := o.open(ctx, p, false)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+	if r.Op == "stats track" {
+		t, err := db.Track(ctx, chat, name, o.archive)
+		if err != nil {
+			return err
+		}
+		return trackingResult(enc, r.Op, path, t)
+	}
 	return collectStats(ctx, r, o.interval, db, path, p.Call, enc)
 }
 
-func (o statsOptions) open(ctx context.Context, p local.Profile, readOnly bool) (*stats.Store, string, error) {
-	path := o.db
-	if path == "" {
-		if !readOnly {
-			if err := os.MkdirAll(p.Dir, 0700); err != nil {
-				return nil, "", err
-			}
-		}
-		path = filepath.Join(p.Dir, "stats.sqlite")
+func trackingResult(enc *json.Encoder, op, path string, t stats.Tracking) error {
+	return enc.Encode(struct {
+		OK     bool   `json:"ok"`
+		Action string `json:"action"`
+		DB     string `json:"db"`
+		stats.Tracking
+	}{true, op, path, t})
+}
+
+func (o statsOptions) path(p local.Profile) string {
+	if o.db != "" {
+		return o.db
 	}
-	path, err := filepath.Abs(path)
+	return filepath.Join(p.Dir, "stats.sqlite")
+}
+
+func (o statsOptions) open(ctx context.Context, p local.Profile, readOnly bool) (*stats.Store, string, error) {
+	if o.db == "" && !readOnly {
+		if err := os.MkdirAll(p.Dir, 0700); err != nil {
+			return nil, "", err
+		}
+	}
+	path, err := filepath.Abs(o.path(p))
 	if err != nil {
 		return nil, "", err
 	}
@@ -175,6 +259,8 @@ type statsEvent struct {
 	runner.Result
 	DB          string   `json:"db"`
 	Source      string   `json:"source"`
+	Archive     string   `json:"archive,omitempty"`
+	Files       int      `json:"files,omitempty"`
 	DailyPoints int      `json:"daily_points"`
 	PostSamples int      `json:"post_samples,omitempty"`
 	Unavailable []string `json:"unavailable,omitempty"`
@@ -182,64 +268,3 @@ type statsEvent struct {
 }
 
 type statsFetch func(context.Context, runner.Request) (runner.Result, error)
-
-// Each cycle releases the profile before writing SQLite or waiting. Link a
-// running collector to its first signed ID, even if a username changes hands.
-func collectStats(ctx context.Context, r runner.Request, interval time.Duration, db *stats.Store, path string, fetch statsFetch, enc *json.Encoder) error {
-	serve := r.Op == "stats serve"
-	backoff := time.Minute
-	var pinned int64
-	for ctx.Err() == nil {
-		res, err := fetch(ctx, r)
-		if ctx.Err() != nil {
-			return nil
-		}
-		e := statsEvent{Result: res, DB: path, Source: "telegram"}
-		e.Action = r.Op
-		e.Stats = nil // the detailed response goes to SQLite, never to the log
-		if err == nil && !res.OK {
-			err = errors.New(res.Error)
-		}
-		if err == nil && pinned != 0 && pinned != res.Chat {
-			err = errors.New("channel identity changed")
-		}
-		at := time.Now()
-		if err == nil {
-			e.Step = "save statistics"
-			err = db.SaveTelegram(ctx, res.Chat, res.Stats, at)
-		}
-		if ctx.Err() != nil {
-			return nil
-		}
-		delay := interval
-		if err != nil {
-			if !serve {
-				return err
-			}
-			e.OK, e.Error = false, err.Error()
-			delay = max(backoff, time.Duration(res.RetryAfter)*time.Second)
-			backoff = min(backoff*2, time.Hour, max(interval, time.Minute))
-		} else {
-			e.Step = ""
-			e.DailyPoints, e.PostSamples, e.Unavailable = len(res.Stats.Daily), len(res.Stats.Posts), res.Stats.Unavailable
-			pinned = res.Chat
-			r.Target = strconv.FormatInt(pinned, 10)
-			backoff = time.Minute
-		}
-		if serve {
-			e.NextIn = delay.String()
-		}
-		if err := enc.Encode(e); err != nil {
-			return err
-		}
-		if !serve {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(delay):
-		}
-	}
-	return nil
-}

@@ -19,10 +19,14 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed archive.sql
+var archiveSchema string
+
 const applicationID = 0x434c4954 // CLIT
 
 type Store struct {
-	db *sql.DB
+	db     *sql.DB
+	legacy bool // read-only access to a version 1 database
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -59,14 +63,16 @@ func Open(ctx context.Context, path string, readOnly bool) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if err := initSchema(ctx, db, !readOnly && info.Size() == 0); err != nil {
+	s := &Store{db: db}
+	if err := s.initSchema(ctx, readOnly, info.Size() == 0); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open stats archive: %w", err)
 	}
-	return &Store{db: db}, nil
+	return s, nil
 }
 
-func initSchema(ctx context.Context, db *sql.DB, create bool) error {
+func (s *Store) initSchema(ctx context.Context, readOnly, empty bool) error {
+	db := s.db
 	var id, version int
 	if err := db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&id); err != nil {
 		return err
@@ -74,18 +80,31 @@ func initSchema(ctx context.Context, db *sql.DB, create bool) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if id == applicationID && version == 1 {
+	create := !readOnly && empty && id == 0 && version == 0
+	if !create && (id != applicationID || version < 1 || version > 2) {
+		return errors.New("not a supported clit statistics archive")
+	}
+	if readOnly {
+		s.legacy = version == 1
 		return nil
 	}
-	if !create || id != 0 || version != 0 {
-		return errors.New("not a supported clit statistics archive")
+	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
+		return err
+	}
+	if version == 2 {
+		return nil
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, schema+fmt.Sprintf("PRAGMA application_id=%d; PRAGMA user_version=1;", applicationID)); err != nil {
+	if create {
+		if _, err := tx.ExecContext(ctx, schema+fmt.Sprintf("PRAGMA application_id=%d;", applicationID)); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, archiveSchema+"PRAGMA user_version=2;"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -94,14 +113,21 @@ func initSchema(ctx context.Context, db *sql.DB, create bool) error {
 // SaveTelegram commits the complete poll in one transaction. Replaying a
 // reporting period replaces its figures, never a different period.
 func (s *Store) SaveTelegram(ctx context.Context, chat int64, stats *runner.ChannelStats, at time.Time) error {
-	if chat == 0 || stats == nil || len(stats.Metrics) == 0 || stats.MinDate <= 0 || stats.MaxDate < stats.MinDate {
-		return errors.New("missing or invalid Telegram statistics")
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := saveReport(ctx, tx, chat, stats, at); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func saveReport(ctx context.Context, tx *sql.Tx, chat int64, stats *runner.ChannelStats, at time.Time) error {
+	if chat == 0 || stats == nil || len(stats.Metrics) == 0 || stats.MinDate <= 0 || stats.MaxDate < stats.MinDate {
+		return errors.New("missing or invalid Telegram statistics")
+	}
 	saveMetric := func(name string, current float64, previous any) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO period_stats
 			(chat_id,kind,period_start,period_end,metric,current,previous,saved_at) VALUES (?,?,?,?,?,?,?,?)
@@ -134,7 +160,7 @@ func (s *Store) SaveTelegram(ctx context.Context, chat int64, stats *runner.Chan
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) SaveTGStat(ctx context.Context, chat int64, points []runner.DailyStat, at time.Time) error {
@@ -181,6 +207,12 @@ type Coverage struct {
 }
 
 func (s *Store) Coverage(ctx context.Context) ([]Coverage, error) {
+	var samples string
+	if !s.legacy {
+		samples = ` UNION ALL
+		  SELECT chat_id,'telegram',date(min(saved_at),'unixepoch'),date(max(saved_at),'unixepoch'),0,0,0,max(saved_at)
+		  FROM channel_samples GROUP BY chat_id`
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT chat_id, source, coalesce(min(first_day),''), coalesce(max(last_day),''),
 		sum(points),sum(periods),sum(posts),max(saved_at) FROM (
 		  SELECT chat_id,source,min(day) first_day,max(day) last_day,count(*) points,0 periods,0 posts,max(saved_at) saved_at
@@ -189,7 +221,7 @@ func (s *Store) Coverage(ctx context.Context) ([]Coverage, error) {
 		  SELECT chat_id,'telegram',NULL,NULL,0,1,0,max(saved_at) FROM period_stats GROUP BY chat_id,period_start,period_end
 		  UNION ALL
 		  SELECT chat_id,'telegram',NULL,NULL,0,0,count(*),max(saved_at) FROM post_stats GROUP BY chat_id
-		) GROUP BY chat_id, source ORDER BY chat_id,source`)
+		`+samples+`) GROUP BY chat_id, source ORDER BY chat_id,source`)
 	if err != nil {
 		return nil, err
 	}

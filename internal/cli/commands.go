@@ -121,10 +121,14 @@ var sections = []section{
 		{"channel stats", "CHAT", "", "", "Get channel or supergroup statistics for the reporting period"},
 	}},
 	{"Statistics archive", "local-write", []command{
-		{"stats collect", "CHAT", "", "db", "Save Telegram statistics to SQLite once"},
-		{"stats serve", "CHAT", "", "db interval", "Collect now and periodically in the foreground, printing JSON Lines until interrupted"},
+		{"stats collect", "CHAT", "", "db", "Poll one channel once using its configured archive mode, or stats only if untracked"},
+		{"stats serve", "[CHAT]", "", "db interval", "Poll the tracking list in the foreground, or only CHAT when supplied. Streams JSON Lines"},
 	}},
 	{"Local statistics tools", "local", []command{
+		{"stats track", "CHAT", "", "archive db timeout dry-run", "Resolve a broadcast channel and add its signed ID to the local tracking list"},
+		{"stats update", "CHAT", "archive", "db dry-run", "Change one tracked channel's archive mode and keep saved data"},
+		{"stats untrack", "CHAT", "", "db dry-run", "Stop tracking a channel and keep its archive"},
+		{"stats list", "", "", "db dry-run", "List tracked channels and their archive modes offline"},
 		{"stats status", "", "", "db", "Show saved coverage by chat and source without connecting to Telegram"},
 		{"stats import-tgstat", "CHAT", "", "db start-date end-date metric file timeout dry-run", "Import daily TGStat data using @username, both dates and TGSTAT_TOKEN, or a signed ID and --file with a saved JSON response"},
 	}},
@@ -234,7 +238,7 @@ func (c command) flags(effect string) string {
 	if effect != "local" {
 		flags += " dry-run debug timeout"
 	}
-	if c.target == "CHAT" {
+	if c.target == "CHAT" || c.target == "[CHAT]" {
 		flags += " chat"
 	}
 	return flags
@@ -260,6 +264,8 @@ func (c command) usage(f *pflag.FlagSet) string {
 			flag += " PATH"
 		case "interval":
 			flag += " DURATION"
+		case "archive":
+			flag += " MODE"
 		case "start-date", "end-date":
 			flag += " YYYY-MM-DD"
 		case "query", "expect", "poll-answer":

@@ -167,8 +167,8 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	if bad != nil {
 		return opt, bad
 	}
-	if cmd.target != "" && !f.Changed("chat") {
-		if len(a) != 1 {
+	if cmd.target != "" && !f.Changed("chat") && !(cmd.target == "[CHAT]" && len(a) == 0) {
+		if len(a) != 1 || a[0] == "" {
 			return opt, fmt.Errorf("%s requires one %s", name, strings.ToLower(cmd.target))
 		}
 		r.Target = a[0]
@@ -186,7 +186,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 			return opt, err
 		}
 	}
-	if effect == "local" {
+	if effect == "local" || name == "stats serve" && r.Target == "" {
 		return opt, nil
 	}
 	// Keep the original bot and invitation operations distinct on the socket.
@@ -309,7 +309,8 @@ func Run(ctx context.Context, args []string, out io.Writer) int {
 		return fail(err, 2)
 	}
 	switch op {
-	case "stats collect", "stats serve", "stats status", "stats import-tgstat":
+	case "stats collect", "stats serve", "stats status", "stats import-tgstat",
+		"stats track", "stats update", "stats untrack", "stats list":
 		if err := opt.runStats(ctx, p, enc); err != nil {
 			return fail(err, 1)
 		}

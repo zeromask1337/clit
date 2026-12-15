@@ -93,6 +93,18 @@ func TestStatsCollectorRetriesAndPinsID(t *testing.T) {
 		r := runner.Request{Op: "stats serve", Target: "@Newsroom"}
 		calls := 0
 		fetch := func(ctx context.Context, r runner.Request) (runner.Result, error) {
+			switch r.Op {
+			case "stats posts":
+				return runner.Result{OK: true, Chat: -1000000000091, ChannelsResult: runner.ChannelsResult{Page: &runner.ArchivePage{}}}, nil
+			case "channel inspect":
+				if calls > 0 && r.Target != "-1000000000091" {
+					t.Fatal("lost signed ID on inspect", r.Target)
+				}
+				return runner.Result{OK: true, Chat: -1000000000091, ChannelsResult: runner.ChannelsResult{Channel: &runner.ChannelDetails{Kind: "channel", CanViewStats: true}}}, nil
+			case "stats collect":
+			default:
+				t.Fatal(r.Op)
+			}
 			calls++
 			if calls > 1 && r.Target != "-1000000000091" {
 				t.Fatal("lost signed ID", r.Target)

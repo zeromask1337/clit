@@ -8,15 +8,17 @@ Data commands print one JSON object. `watch` and `stats serve` stream JSON Lines
 
 ## Archive channel statistics
 
-The current source build can [save Telegram statistics in SQLite](docs/stats.md). The collector saves the available daily history on its first run, refreshes overlapping dates and keeps older data. It also supports optional TGStat imports. Stop any previous version of the profile daemon before using the new commands.
+Choose the channels you want to [archive in SQLite](docs/stats.md). Each channel has its own mode. The default `stats` mode saves subscriber counts and post counters. Use `content` to include posts and edit history, or `full` to also download available photos and documents. Eligible admins get Telegram's detailed graphs automatically. Historical TGStat imports are optional.
 
 ```sh
-clit stats collect @ClubNews
-clit stats status
-clit stats serve @ClubNews --interval 24h
+clit stats track @ClubNews
+clit stats track @ClubEvents --archive content
+clit stats track @ClubPhotos --archive full
+clit stats list
+clit stats serve
 ```
 
-`stats serve` stays in the foreground until interrupted. Run it under a service manager for continuous collection.
+One foreground collector follows the list. Joining a channel never adds it. Use `clit stats update @ClubPhotos --archive stats` to stop future downloads or `clit stats untrack @ClubPhotos` to stop collection. Both preserve saved data. Check coverage offline with `clit stats status`.
 
 ## What's in 1.0
 

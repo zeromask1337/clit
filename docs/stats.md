@@ -1,34 +1,59 @@
 # Archive channel statistics in SQLite
 
-Build the current source with `go build -o bin/clit .`. If an older daemon is running, stop it with `clit daemon stop` for the selected profile before the first collection. Use `--profile NAME` throughout for a non-default account.
+Build with `go build -o bin/clit .` and use the resulting binary. Stop a previous version of the daemon with `clit daemon stop` before using the new collector. Use the same `--profile NAME` and optional `--db PATH` for related commands.
 
-## Collect from Telegram
-
-Sign in with a Telegram account that can view channel statistics. Check `channel.can_view_stats` with `clit channel inspect @ClubNews`.
+## Choose channels
 
 ```sh
-clit stats collect @ClubNews --timeout 30s
-clit stats status
-clit stats serve -1001234567890 --interval 24h --timeout 30s
+clit stats track @ClubNews
+clit stats track @ClubEvents --archive content
+clit stats track @ClubPhotos --archive full
+clit stats list
+clit stats serve --interval 1h --timeout 2m
 ```
 
-Replace the example ID with the signed `chat` from your first collection. A public username works too. After the first successful collection, the running service uses the signed ID even if the username moves to another channel.
+`stats track` resolves a broadcast channel using your signed-in account. It saves the signed channel ID and a local username for lookup. The collector always uses the ID, even if the name changes hands. You can also use a signed ID directly. Only channels you explicitly track enter the list. Tracking never joins a channel, marks messages read or starts a service. A running collector picks up additions automatically.
 
-- `stats collect` performs one read and exits. Check the exit code and `ok`.
-- `stats serve` collects immediately, then waits for the interval after each successful collection. The default is 24 hours. Durations such as `6h` and `30m` work. The timeout applies to each Telegram read. Other profile commands can run between reads.
-- The service prints one JSON line per attempt. An error line includes `ok: false` and `next_in`. Retries start at one minute, double up to the shorter of one hour or the polling interval (at least a minute), and respect Telegram's longer rate limits. A successful poll restores the normal schedule.
-- Stop the foreground process with Ctrl-C or SIGTERM. It uses the regular clit daemon and opens no network listener. Stopping the collector leaves the shared daemon available. Stop the collector before logging out or upgrading.
-- `stats status` reads SQLite offline. It reports the first and last available day across all graphs for each chat and source. Individual series can have different ranges and missing days.
-- Add `--dry-run` to a collection or import to validate its arguments without opening files, signing in or contacting either service.
+| Mode | What the archive keeps |
+| --- | --- |
+| `stats` (default) | Subscriber observations, post IDs, timestamps, album IDs, views, forwards, comment counts and reactions by type when available |
+| `content` | All of `stats` plus text or caption, links, media metadata, observed revisions and deletion markers |
+| `full` | All of `content` plus available photo and document files, including videos, audio and stickers |
 
-For continuous operation, run one foreground process per chat under your service manager. For example, a Linux user service can run the following unit. Adjust the binary path, profile and signed ID first.
+Public and other readable broadcast channels use ordinary Telegram history. When `channel.can_view_stats` is true the collector also saves Telegram's detailed admin report, including available daily series and recent story counters. A missing counter stays unknown. Historical posts yield their totals at observation time. First-day views and past subscriber counts require observations from those dates or another source.
+
+### Change the list while serving
+
+Run these in another terminal. They work offline against the same SQLite archive.
+
+```sh
+clit stats update @ClubEvents --archive full
+clit stats update @ClubPhotos --archive stats
+clit stats untrack @ClubNews
+clit stats list
+clit stats status
+```
+
+Use the saved username or signed ID from `stats list`. Repeating `track` with the same mode is safe. Changing modes requires `update`. Upgrading starts another pass over older accessible history for the newly selected data. Leaving `full` or untracking clears pending transfers for that channel. If settings change during a poll, the stale results are discarded. Previously saved statistics, post versions and completed files remain available. `stats status` includes those archives after untracking.
+
+## Collection and recovery
+
+- `stats serve` runs one foreground collector per archive, prints JSON Lines and opens no network listener. It polls the list on startup and then each channel hourly by default. Change the interval with `--interval 30m` or `--interval 6h`. With an empty list it waits for additions. The list is checked between rounds and at most five seconds apart when idle.
+- Each poll reads up to 100 recent messages. Subsequent polls also walk one older history page at a time. If posts arrived faster than one page between polls, a separate cursor fills that gap one page per poll. Progress is saved with each committed snapshot. This also applies after a restart.
+- For `content` and `full`, the collector revisits up to 100 previously observed IDs per poll. An explicit empty message returned for a known ID is recorded as a deletion at the time of detection. Falling outside a history page never counts as a deletion. Visibility changes can affect what Telegram returns. Intermediate edits and posts deleted between polls may never be observed.
+- Downloads are queued in SQLite and run between polling rounds. Protected, expiring and unsupported attachments are skipped. A failed transfer remains queued for retry. The timeout applies to each daemon request, including each download. Raise `--timeout` up to `5m` for large files.
+- Per-channel retries start at one minute and back off independently. Telegram flood waits pause the shared collector. Other clit commands can run between requests. Stop the collector with Ctrl-C or SIGTERM. Stop it before logging out or upgrading.
+- `clit stats collect @ClubNews` performs one direct poll using the saved mode and processes due downloads for that channel. An untracked chat gets a single statistics snapshot and stays untracked. `clit stats serve @ClubNews` runs the explicit single-chat form with a default interval of 24 hours. Admin reports for supergroups remain available through the explicit forms.
+- `--dry-run` previews a command without signing in or opening the archive. No system service is installed. For continuous collection you can run the foreground command under a service manager.
+
+For example, a Linux user service can run the following unit. Adjust the binary path and profile first.
 
 ```ini
 [Unit]
 Description=Archive Telegram channel statistics
 
 [Service]
-ExecStart=%h/.local/bin/clit --profile default stats serve -1001234567890 --interval 24h --timeout 45s
+ExecStart=%h/.local/bin/clit --profile default stats serve --interval 1h --timeout 2m
 Restart=on-failure
 RestartSec=60
 UMask=0077
@@ -37,28 +62,35 @@ UMask=0077
 WantedBy=default.target
 ```
 
-## What gets saved
+## Storage
 
-The default archive is `$CLIT_HOME/PROFILE/stats.sqlite`, normally `~/.clit/default/stats.sqlite`. To choose another location, pass `--db PATH` on each command. The parent directory must exist for custom paths. New databases use mode 0600. Keep the directory private. The database is unencrypted and survives logout. Different profiles have separate default files. An explicit shared file groups data by signed chat ID and source.
+The default archive is `$CLIT_HOME/PROFILE/stats.sqlite`, normally `~/.clit/default/stats.sqlite`. A custom path's parent directory must exist. Different profiles have separate default archives. If you reuse a custom archive across profiles, the tracking list and data belong to that shared file.
 
-Each collection commits as one transaction. The first collection loads the daily points Telegram still provides. Later collections refresh overlapping points and retain older dates. A restart can fill a gap while the dates remain available. No missing day is filled with a synthetic zero. Graphs Telegram reports as unavailable appear in `unavailable`.
+The first write upgrades a version 1 archive in place. Existing statistics and TGStat rows are retained and the tracking list starts empty. Older builds cannot open the upgraded schema. `stats list` and `stats status` can read an old archive without upgrading it.
 
-| Table | Contents | Identity |
-| --- | --- | --- |
-| `daily_stats` | Numeric series including growth, interactions, sources and reactions, plus optional TGStat data | Chat, source, graph, series, day |
-| `period_stats` | Current and previous Telegram reporting-period figures. Notification part and total have a null previous value | Chat, period start, period end, metric |
-| `post_stats` | Cumulative views, forwards and reactions for each recent message or story returned by Telegram | Chat, kind, post ID, observation second |
+Keep the directory private. The SQLite file uses mode 0600 and the media directory uses 0700. Both are unencrypted and survive logout. Files live under `<database path>.media/<signed chat ID>/`. The archive uses generated names and keeps the original filename in post metadata. Full archives can consume substantial disk space. Back up the media directory alongside a consistent SQLite backup. The database uses write-ahead logging.
 
-Telegram chart dates use UTC. TGStat rows keep the date labels returned by TGStat. `saved_at`, `period_start`, `period_end` and `last_saved` are Unix seconds. A post's `saved_at` is the observation time. An increase between samples can be measured only while the post appears in Telegram's recent list. The collector skips hour-of-day and weekday histograms and retains no message bodies, user rankings, login data or graph tokens.
+| Table | Contents |
+| --- | --- |
+| `tracked_channels` | Active subscriptions, modes and history cursors |
+| `channel_samples` | Subscriber count and admin statistics availability at observation time |
+| `daily_stats` | Numeric graph series by chat, source and day, including optional TGStat data |
+| `period_stats` | Current and previous Telegram reporting period figures |
+| `posts` | Publication time, album ID, last check and observed deletion time |
+| `post_stats` | Timestamped message and story counters |
+| `post_versions` | Observed content revisions, links and media metadata |
+| `media_files` | Transfer queue and completed paths relative to the media directory. A pending transfer has a null path |
 
-Inspect the most recent follower counts with the SQLite shell. The collector itself includes SQLite.
+Observation timestamps use Unix seconds. Telegram chart dates use UTC. TGStat rows retain the provider's date labels. Overlapping graph samples refresh existing dates while older dates remain. Missing days stay missing. The collector keeps Telegram graph tokens, session credentials and participant lists out of this archive.
+
+Inspect recent subscriber observations and completed downloads with the SQLite shell.
 
 ```sh
 sqlite3 -readonly ~/.clit/default/stats.sqlite "
-  SELECT day, series, value
-  FROM daily_stats
-  WHERE chat_id = -1001234567890 AND source = 'telegram' AND graph = 'growth'
-  ORDER BY day DESC LIMIT 10"
+  SELECT chat_id, datetime(saved_at, 'unixepoch'), subscribers
+  FROM channel_samples ORDER BY saved_at DESC LIMIT 10;
+  SELECT chat_id, post_id, size, path FROM media_files
+  WHERE path IS NOT NULL LIMIT 10;"
 ```
 
 ## Optional TGStat imports
