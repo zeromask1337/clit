@@ -23,6 +23,7 @@ const Version = "1.0.1"
 type options struct {
 	profile string
 	login   local.LoginOptions
+	stats   statsOptions
 	request runner.Request
 	flags   *pflag.FlagSet
 	help    string
@@ -49,7 +50,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.StringVar(&r.Group, "group", "", "Bot test group username or signed ID")
 	f.StringVar(&r.Text, "text", "", "Message text, caption or poll question (plain by default)")
 	stdin := f.Bool("stdin", false, "Read text from stdin, preserving newlines, instead of --text")
-	f.StringVar(&r.File, "file", "", "Local upload path (repeat for media album)")
+	f.StringVar(&r.File, "file", "", "Local input path (repeat for media album)")
 	f.StringVar(&r.Output, "output", "", "New local file path, never overwritten")
 	f.StringVar(&r.To, "to", "", "Destination chat for a forward")
 	f.StringVar(&r.From, "from", "", "Only messages from this sender")
@@ -85,6 +86,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.StringVar(&r.TopicIcon, "topic-icon", "", "Custom emoji ID, or 0 on edit to restore the fallback icon")
 	platformFlags(f, r)
 	channelFlags(f, r)
+	opt.stats.flags(f)
 	groupFlags(f, r)
 	inboxFlags(f, r)
 	f.StringVar(&r.Format, "format", "", "Text or caption format (plain, markdown or html, default plain)")
@@ -179,6 +181,11 @@ func parseInput(args []string, in io.Reader) (options, error) {
 		}
 	}
 	r.Op = name
+	if strings.HasPrefix(name, "stats ") {
+		if err := opt.stats.validate(*r, f); err != nil {
+			return opt, err
+		}
+	}
 	if effect == "local" {
 		return opt, nil
 	}
@@ -302,6 +309,11 @@ func Run(ctx context.Context, args []string, out io.Writer) int {
 		return fail(err, 2)
 	}
 	switch op {
+	case "stats collect", "stats serve", "stats status", "stats import-tgstat":
+		if err := opt.runStats(ctx, p, enc); err != nil {
+			return fail(err, 1)
+		}
+		return 0
 	case "login":
 		var st local.Status
 		st, err = p.Login(ctx, opt.login)

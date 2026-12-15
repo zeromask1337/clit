@@ -60,6 +60,10 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 			err = res.account(ctx, api, r, step)
 		case r.isChannelCommand():
 			err = res.runChannel(ctx, api, r, step)
+			var wait ChannelRateLimit
+			if errors.As(err, &wait) {
+				res.RetryAfter = int(wait)
+			}
 		case r.isForum():
 			err = res.forum(ctx, api, r, step)
 		case r.groupsCommand():

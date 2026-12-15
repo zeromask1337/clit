@@ -81,3 +81,6 @@ in `stats.metrics` contains `current` and `previous` values.
 
 These are aggregate results. The command omits graphs, individual posts,
 user lists and rankings.
+
+Use [the SQLite archive](stats.md) to keep daily graphs, period summaries
+and recent post counters after they leave Telegram's reporting window.

@@ -34,7 +34,7 @@ func channelRPCError(err error) error {
 			"USERNAME_INVALID", "USERNAME_OCCUPIED", "USERNAME_NOT_OCCUPIED", "USERNAME_PURCHASE_AVAILABLE":
 			return fmt.Errorf("Telegram rejected the channel request (%s)", rpc.Type)
 		case "FLOOD_WAIT":
-			return fmt.Errorf("Telegram rate limit, wait %d seconds", rpc.Argument)
+			return runner.ChannelRateLimit(rpc.Argument)
 		}
 	}
 	return errors.New("Telegram channel request failed")

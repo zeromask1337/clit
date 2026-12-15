@@ -4,7 +4,19 @@
 
 Control Telegram from a terminal or coding agent as a signed-in **user**. Find a conversation, read and search messages, reply in a thread, transfer files, manage groups and organize your inbox. Bot tests are available under `clit test`.
 
-Data commands print one JSON object, except for `watch`, which streams JSON Lines. A local daemon per profile keeps the MTProto connection warm. Use [the agent skill](skills/clit/SKILL.md) for automation or run `clit commands` for the machine-readable command catalog.
+Data commands print one JSON object. `watch` and `stats serve` stream JSON Lines. A local daemon per profile keeps the MTProto connection warm. Use [the agent skill](skills/clit/SKILL.md) for automation or run `clit commands` for the machine-readable command catalog.
+
+## Archive channel statistics
+
+The current source build can [save Telegram statistics in SQLite](docs/stats.md). The collector saves the available daily history on its first run, refreshes overlapping dates and keeps older data. It also supports optional TGStat imports. Stop any previous version of the profile daemon before using the new commands.
+
+```sh
+clit stats collect @ClubNews
+clit stats status
+clit stats serve @ClubNews --interval 24h
+```
+
+`stats serve` stays in the foreground until interrupted. Run it under a service manager for continuous collection.
 
 ## What's in 1.0
 

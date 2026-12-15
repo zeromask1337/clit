@@ -18,8 +18,15 @@ type ChannelsOptions struct {
 var ErrChannelUsernameRefresh = errors.New("username changed but the local cache did not refresh, use signed IDs or restart the daemon")
 
 type ChannelsResult struct {
-	Channel *ChannelDetails `json:"channel,omitempty"`
-	Stats   *ChannelStats   `json:"stats,omitempty"`
+	Channel    *ChannelDetails `json:"channel,omitempty"`
+	Stats      *ChannelStats   `json:"stats,omitempty"`
+	RetryAfter int             `json:"retry_after_seconds,omitempty"`
+}
+
+type ChannelRateLimit int
+
+func (seconds ChannelRateLimit) Error() string {
+	return fmt.Sprintf("Telegram rate limit, wait %d seconds", seconds)
 }
 
 type ChannelDetails struct {
@@ -54,13 +61,33 @@ type ChannelStats struct {
 	MaxDate              int                      `json:"max_date"`
 	Metrics              map[string]ChannelMetric `json:"metrics"`
 	EnabledNotifications *ChannelNotifications    `json:"enabled_notifications,omitempty"`
+	Daily                []DailyStat              `json:"daily,omitempty"`
+	Posts                []PostStat               `json:"posts,omitempty"`
+	Unavailable          []string                 `json:"unavailable,omitempty"`
+}
+
+// Only numeric series and public counters cross the socket. Graph tokens,
+// raw JSON, post bodies and participant lists stay out of the archive.
+type DailyStat struct {
+	Day    string  `json:"day"`
+	Graph  string  `json:"graph"`
+	Series string  `json:"series"`
+	Value  float64 `json:"value"`
+}
+
+type PostStat struct {
+	Kind      string `json:"kind"`
+	ID        int    `json:"id"`
+	Views     int    `json:"views"`
+	Forwards  int    `json:"forwards"`
+	Reactions int    `json:"reactions"`
 }
 
 type ChannelsAPI interface {
 	ResolveChannel(ctx context.Context, target string) (Peer, error)
 	CreateChannel(ctx context.Context, title, about string, supergroup bool) (int64, error)
 	InspectChannel(context.Context, Peer) (*ChannelDetails, error)
-	ChannelStats(context.Context, Peer) (*ChannelStats, error)
+	ChannelStats(ctx context.Context, chat Peer, history bool) (*ChannelStats, error)
 	SetChannelTitle(ctx context.Context, chat Peer, title string) error
 	SetChannelAbout(ctx context.Context, chat Peer, about string) error
 	SetChannelUsername(ctx context.Context, chat Peer, username string) error
@@ -69,7 +96,7 @@ type ChannelsAPI interface {
 
 func (r Request) isChannelCommand() bool {
 	switch r.Op {
-	case "channel create", "supergroup create", "channel inspect", "channel stats",
+	case "channel create", "supergroup create", "channel inspect", "channel stats", "stats collect", "stats serve",
 		"channel title", "channel about", "channel username", "channel signatures":
 		return true
 	}
@@ -84,7 +111,7 @@ func validChannelName(s string) bool {
 	return nameRE.MatchString(s) && !strings.HasSuffix(s, "_") && !strings.Contains(s, "__")
 }
 
-func validChannelTarget(s string) bool {
+func ValidChannelTarget(s string) bool {
 	if validChannelName(s) {
 		return s != "me"
 	}
@@ -99,7 +126,7 @@ func (r *Request) normalizeChannel() error {
 		if r.Target != "" {
 			return fmt.Errorf("%s takes no target", r.Op)
 		}
-	} else if !validChannelTarget(r.Target) {
+	} else if !ValidChannelTarget(r.Target) {
 		return errors.New("expected a channel or supergroup username or signed ID")
 	}
 
@@ -121,7 +148,7 @@ func (r *Request) normalizeChannel() error {
 	}
 
 	switch r.Op {
-	case "channel create", "supergroup create", "channel inspect", "channel stats", "channel title":
+	case "channel create", "supergroup create", "channel inspect", "channel stats", "stats collect", "stats serve", "channel title":
 		if r.Confirm {
 			return errors.New("unexpected --confirm")
 		}
@@ -198,8 +225,8 @@ func (res *Result) runChannel(ctx context.Context, api ChannelsAPI, r Request, s
 	switch r.Op {
 	case "channel inspect":
 		res.Channel, err = api.InspectChannel(ctx, peer)
-	case "channel stats":
-		res.Stats, err = api.ChannelStats(ctx, peer)
+	case "channel stats", "stats collect", "stats serve":
+		res.Stats, err = api.ChannelStats(ctx, peer, r.Op != "channel stats")
 	case "channel title":
 		err = api.SetChannelTitle(ctx, peer, r.Title)
 	case "channel about":

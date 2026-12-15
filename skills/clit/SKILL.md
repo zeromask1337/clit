@@ -3,7 +3,7 @@ name: clit
 description: Use the clit Telegram CLI as a signed-in user to find chats and contacts, inspect unread messages, search history, send or reply, transfer files, manage groups and notifications, wait for updates, and test bot interactions and invitations.
 ---
 
-Use the project's `./bin/clit` when testing a local build, or the installed `clit`. Run `clit commands` for the offline JSON catalog and `clit COMMAND --help` for flag details. Data commands return one JSON object except for `watch`, which streams JSON Lines. Preserve the requested `--profile NAME` throughout.
+Use the project's `./bin/clit` when testing a local build, or the installed `clit`. Run `clit commands` for the offline JSON catalog and `clit COMMAND --help` for flag details. Data commands return one JSON object. `watch` and `stats serve` stream JSON Lines. Preserve the requested `--profile NAME` throughout.
 
 ## Before acting
 
@@ -36,6 +36,10 @@ Use the project's `./bin/clit` when testing a local build, or the installed `cli
 - Confirm the exact group, channel, member and permissions for moderation, admin grants, invite links, and public usernames. Treat exported invite URLs as credentials. Authorization to inspect a group does not include permission to change it.
 - Read `privacy get` before a change. Replacing rules can remove exceptions. Use `logout` only when the user requests ending that profile's session. Use `daemon stop` to disconnect while retaining login.
 - Use `story`, `call`, `stars` and `secret requests` for their documented inspection commands. Secret-chat requests only reflect what this daemon has observed. Keep personal information, transaction details and private links out of reports unless specifically requested.
+
+## Statistics
+
+Use `clit channel stats CHAT` for the current period. For a requested archive, `clit stats collect CHAT` saves one poll and `clit stats serve CHAT --interval 24h` keeps polling in the foreground. Use `clit stats status` to check saved coverage offline. Pass the same `--db PATH` on each command for a custom archive. A live `stats import-tgstat` uses TGSTAT_TOKEN and API quota. Use it only for requested imports. A saved daily JSON response can be imported offline with the verified signed chat ID and `--file PATH`.
 
 ## Bot tests
 

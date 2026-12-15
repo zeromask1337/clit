@@ -25,10 +25,10 @@ func channelMetric(v tg.StatsAbsValueAndPrev) runner.ChannelMetric {
 	return runner.ChannelMetric{Current: v.Current, Previous: v.Previous}
 }
 
-func (c *Client) ChannelStats(ctx context.Context, chat runner.Peer) (*runner.ChannelStats, error) {
-	// Keep only aggregate numbers. Graph tokens, top users and raw Telegram
-	// objects must stay out of the result.
+func (c *Client) ChannelStats(ctx context.Context, chat runner.Peer, history bool) (*runner.ChannelStats, error) {
+	// The ordinary channel stats command remains a single aggregate request.
 	stats := &runner.ChannelStats{Kind: chat.Kind}
+	var graphs []dailyGraph
 	switch chat.Kind {
 	case "channel":
 		s, err := c.api.StatsGetBroadcastStats(ctx, &tg.StatsGetBroadcastStatsRequest{Channel: channel(chat)})
@@ -46,6 +46,23 @@ func (c *Client) ChannelStats(ctx context.Context, chat runner.Peer) (*runner.Ch
 			"reactions_per_story": channelMetric(s.ReactionsPerStory),
 		}
 		stats.EnabledNotifications = &runner.ChannelNotifications{Part: s.EnabledNotifications.Part, Total: s.EnabledNotifications.Total}
+		if history {
+			graphs = []dailyGraph{
+				{"growth", s.GrowthGraph}, {"followers", s.FollowersGraph}, {"mute", s.MuteGraph},
+				{"interactions", s.InteractionsGraph}, {"instant_view", s.IvInteractionsGraph},
+				{"views_by_source", s.ViewsBySourceGraph}, {"new_followers_by_source", s.NewFollowersBySourceGraph},
+				{"languages", s.LanguagesGraph}, {"reactions", s.ReactionsByEmotionGraph},
+				{"story_interactions", s.StoryInteractionsGraph}, {"story_reactions", s.StoryReactionsByEmotionGraph},
+			}
+			for _, post := range s.RecentPostsInteractions {
+				switch p := post.(type) {
+				case *tg.PostInteractionCountersMessage:
+					stats.Posts = append(stats.Posts, runner.PostStat{Kind: "message", ID: p.MsgID, Views: p.Views, Forwards: p.Forwards, Reactions: p.Reactions})
+				case *tg.PostInteractionCountersStory:
+					stats.Posts = append(stats.Posts, runner.PostStat{Kind: "story", ID: p.StoryID, Views: p.Views, Forwards: p.Forwards, Reactions: p.Reactions})
+				}
+			}
+		}
 	case "supergroup":
 		s, err := c.api.StatsGetMegagroupStats(ctx, &tg.StatsGetMegagroupStatsRequest{Channel: channel(chat)})
 		if err != nil {
@@ -57,6 +74,12 @@ func (c *Client) ChannelStats(ctx context.Context, chat runner.Peer) (*runner.Ch
 			"messages": channelMetric(s.Messages),
 			"viewers":  channelMetric(s.Viewers),
 			"posters":  channelMetric(s.Posters),
+		}
+		if history {
+			graphs = []dailyGraph{
+				{"growth", s.GrowthGraph}, {"members", s.MembersGraph}, {"new_members_by_source", s.NewMembersBySourceGraph},
+				{"languages", s.LanguagesGraph}, {"messages", s.MessagesGraph}, {"actions", s.ActionsGraph},
+			}
 		}
 	default:
 		return nil, errors.New("statistics require a broadcast channel or supergroup")
@@ -70,6 +93,16 @@ func (c *Client) ChannelStats(ctx context.Context, chat runner.Peer) (*runner.Ch
 	}
 	if v := stats.EnabledNotifications; v != nil && (invalid(v.Part) || invalid(v.Total)) {
 		return nil, errors.New("Telegram returned invalid notification statistics")
+	}
+	for _, graph := range graphs {
+		points, err := c.dailyPoints(ctx, graph)
+		if err != nil {
+			return nil, fmt.Errorf("%s graph: %w", graph.name, err)
+		}
+		if len(points) == 0 {
+			stats.Unavailable = append(stats.Unavailable, graph.name)
+		}
+		stats.Daily = append(stats.Daily, points...)
 	}
 	return stats, nil
 }
