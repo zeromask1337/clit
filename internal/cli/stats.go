@@ -20,13 +20,15 @@ import (
 // File locations, credentials and scheduling are local to the caller.
 type statsOptions struct {
 	db, start, end, archive string
+	backfill                string
 	interval                time.Duration
 	query                   stats.TGStatQuery
 }
 
 func (o *statsOptions) flags(f *pflag.FlagSet) {
 	f.StringVar(&o.db, "db", "", "SQLite archive path (default stats.sqlite in this profile)")
-	f.DurationVar(&o.interval, "interval", 24*time.Hour, "Wait between polls (1h for the list, 24h for a single chat, minimum 1s)")
+	f.DurationVar(&o.interval, "interval", 24*time.Hour, "Statistics poll interval (1h for backfill or the list, 24h for serve CHAT, minimum 1s)")
+	f.StringVar(&o.backfill, "backfill", "", "Backfill one tracked channel while serving the tracking list")
 	f.StringVar(&o.archive, "archive", stats.Stats, "Per-channel mode (stats by default, content adds posts, full adds media files)")
 	f.StringVar(&o.start, "start-date", "", "First day for a live TGStat import (YYYY-MM-DD, inclusive)")
 	f.StringVar(&o.end, "end-date", "", "Last day for a live TGStat import (YYYY-MM-DD, inclusive)")
@@ -43,7 +45,15 @@ func (o *statsOptions) validate(r runner.Request, f *pflag.FlagSet) error {
 	if r.Timeout <= 0 || r.Timeout > 5*time.Minute {
 		return errors.New("timeout must be positive and at most 5m")
 	}
-	if r.Op == "stats serve" && r.Target == "" && !f.Changed("interval") {
+	if r.Op == "stats backfill" {
+		o.backfill = r.Target
+	} else if o.backfill != "" && r.Target != "" {
+		return errors.New("use stats serve --backfill CHAT to serve the list or stats backfill CHAT for one channel")
+	}
+	if o.backfill != "" && !runner.ValidChannelTarget(o.backfill) {
+		return errors.New("expected a tracked channel username or signed ID")
+	}
+	if (r.Op == "stats backfill" || r.Op == "stats serve" && r.Target == "") && !f.Changed("interval") {
 		o.interval = time.Hour
 	}
 	if !stats.ValidMode(o.archive) {
@@ -96,11 +106,16 @@ func (opt options) runStats(ctx context.Context, p local.Profile, enc *json.Enco
 		}
 		preview := strings.TrimSpace(r.Op + " " + r.Target)
 		switch r.Op {
+		case "stats backfill":
+			preview += " until caught up, poll statistics every " + o.interval.String()
 		case "stats serve":
 			if r.Target == "" {
 				preview += " tracked channels"
 			}
 			preview += " every " + o.interval.String()
+			if o.backfill != "" {
+				preview += " and backfill " + o.backfill
+			}
 		case "stats track", "stats update":
 			preview += " archive " + o.archive
 		}
@@ -144,7 +159,11 @@ func (opt options) runStats(ctx context.Context, p local.Profile, enc *json.Enco
 		if err != nil {
 			return err
 		}
-		return enc.Encode(map[string]any{"ok": true, "db": path, "coverage": coverage})
+		progress, err := db.Progress(ctx)
+		if err != nil {
+			return err
+		}
+		return enc.Encode(map[string]any{"ok": true, "db": path, "coverage": coverage, "progress": progress})
 	}
 	if r.Op == "stats update" || r.Op == "stats untrack" {
 		if _, err := os.Lstat(o.path(p)); errors.Is(err, os.ErrNotExist) {
@@ -164,7 +183,27 @@ func (opt options) runStats(ctx context.Context, p local.Profile, enc *json.Enco
 		if err != nil {
 			return err
 		}
+		if err := (collector{db: db, path: path}).cleanParts(ctx); err != nil {
+			return err
+		}
 		return trackingResult(enc, r.Op, path, t)
+	}
+	if o.backfill != "" {
+		// Reject an unknown selection before a writable open could create
+		// or upgrade an unrelated database.
+		db, _, err := o.open(ctx, p, true)
+		if errors.Is(err, os.ErrNotExist) {
+			return stats.ErrNotTracked
+		}
+		if err != nil {
+			return err
+		}
+		tracked, err := db.Lookup(ctx, o.backfill)
+		db.Close()
+		if err != nil {
+			return err
+		}
+		o.backfill = strconv.FormatInt(tracked.Chat, 10)
 	}
 	status, err := p.Status(ctx)
 	if err != nil {
@@ -205,7 +244,7 @@ func (opt options) runStats(ctx context.Context, p local.Profile, enc *json.Enco
 		}
 		return trackingResult(enc, r.Op, path, t)
 	}
-	return collectStats(ctx, r, o.interval, db, path, p.Call, enc)
+	return collectStats(ctx, r, o, db, path, p.Call, enc)
 }
 
 func trackingResult(enc *json.Encoder, op, path string, t stats.Tracking) error {
@@ -261,6 +300,8 @@ type statsEvent struct {
 	Source      string   `json:"source"`
 	Archive     string   `json:"archive,omitempty"`
 	Files       int      `json:"files,omitempty"`
+	FileSize    int64    `json:"file_size,omitempty"`
+	Before      int      `json:"before_id,omitempty"`
 	DailyPoints int      `json:"daily_points"`
 	PostSamples int      `json:"post_samples,omitempty"`
 	Unavailable []string `json:"unavailable,omitempty"`

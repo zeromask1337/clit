@@ -122,9 +122,10 @@ var sections = []section{
 	}},
 	{"Statistics archive", "local-write", []command{
 		{"stats collect", "CHAT", "", "db", "Poll one channel once using its configured archive mode, or stats only if untracked"},
-		{"stats serve", "[CHAT]", "", "db interval", "Poll the tracking list in the foreground, or only CHAT when supplied. Streams JSON Lines"},
+		{"stats serve", "[CHAT]", "", "db interval backfill", "Poll tracked channels or only CHAT. Optionally backfill one tracked channel between polls. Streams JSON Lines"},
 	}},
 	{"Local statistics tools", "local", []command{
+		{"stats backfill", "CHAT", "", "db interval timeout debug dry-run", "Finish one tracked channel's history and pending downloads, polling statistics independently. Streams JSON Lines"},
 		{"stats track", "CHAT", "", "archive db timeout dry-run", "Resolve a broadcast channel and add its signed ID to the local tracking list"},
 		{"stats update", "CHAT", "archive", "db dry-run", "Change one tracked channel's archive mode and keep saved data"},
 		{"stats untrack", "CHAT", "", "db dry-run", "Stop tracking a channel and keep its archive"},
@@ -256,7 +257,7 @@ func (c command) usage(f *pflag.FlagSet) string {
 			flag += " N"
 		case "message", "before", "after", "topic", "reply-to", "folder":
 			flag += " ID"
-		case "to", "group":
+		case "to", "group", "backfill":
 			flag += " CHAT"
 		case "from":
 			flag += " PEER"
@@ -306,7 +307,7 @@ work as --chat=-100… or after --. BOT accepts @username or a user ID.
 Starts also accept t.me links. Only bot tests wait for a reply automatically.
 
 Use --profile NAME to select an account (CLIT_PROFILE or default).
-Data commands print one JSON result. Watch and stats serve stream JSON Lines. Use --dry-run
+Data commands print one JSON result. Watch, stats serve and stats backfill stream JSON Lines. Use --dry-run
 (offline), --timeout 10s (up to 5m) and --debug. Run clit COMMAND --help for details.
 
   clit dialogs --unread --limit 5

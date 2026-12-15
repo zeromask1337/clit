@@ -15,6 +15,7 @@ type collector struct {
 	path    string
 	fetch   statsFetch
 	request runner.Request
+	job     *historyJob
 }
 
 // Keep raw Telegram results out of JSON Lines, including on partial failure.
@@ -78,7 +79,7 @@ func (c collector) poll(ctx context.Context, t *stats.Tracking, e *statsEvent) e
 	e.Archive = t.Archive
 	var page runner.ArchivePage
 	if details.Kind == "channel" {
-		page, err = c.pages(ctx, e, t, r)
+		page, err = c.pages(ctx, e, t)
 		if err != nil {
 			return err
 		}
@@ -104,6 +105,15 @@ func (c collector) poll(ctx context.Context, t *stats.Tracking, e *statsEvent) e
 	if err := c.db.SaveSnapshot(ctx, *t, details, report, page, time.Now()); err != nil {
 		return err
 	}
+	if c.job.matches(*t) {
+		c.job.recent, c.job.through = page.Oldest, page.Newest
+		c.job.started = true
+	}
+	if t.Archive == stats.Full {
+		if err := c.cleanParts(ctx); err != nil {
+			return err
+		}
+	}
 	e.PostSamples = len(page.Posts)
 	if report != nil {
 		seen := map[int]bool{}
@@ -127,20 +137,29 @@ func (c collector) poll(ctx context.Context, t *stats.Tracking, e *statsEvent) e
 
 const archivePageSize = 100
 
-func (c collector) pages(ctx context.Context, e *statsEvent, t *stats.Tracking, r runner.Request) (runner.ArchivePage, error) {
+func (c collector) page(ctx context.Context, e *statsEvent, t stats.Tracking, before, after int, ids []int) (*runner.ArchivePage, error) {
+	r := c.request
+	r.Op, r.Limit, r.Target = "stats posts", archivePageSize, strconv.FormatInt(t.Chat, 10)
+	r.Before = before
+	r.Archive = &runner.ArchiveQuery{Content: t.Archive != stats.Stats, After: after, IDs: ids}
+	res, err := c.read(ctx, e, r)
+	if err != nil {
+		return nil, err
+	}
+	p := res.Page
+	if p == nil || before > 0 && p.Oldest >= before || after > 0 && p.Newest != 0 && p.Newest <= after {
+		return nil, errors.New("invalid archive page")
+	}
+	return p, nil
+}
+
+func (c collector) pages(ctx context.Context, e *statsEvent, t *stats.Tracking) (runner.ArchivePage, error) {
 	var all runner.ArchivePage
 	seen := make(map[int]bool)
-	r.Op, r.Limit = "stats posts", archivePageSize
 	load := func(before, after int, ids []int) (*runner.ArchivePage, error) {
-		r.Before = before
-		r.Archive = &runner.ArchiveQuery{Content: t.Archive != stats.Stats, After: after, IDs: ids}
-		res, err := c.read(ctx, e, r)
+		p, err := c.page(ctx, e, *t, before, after, ids)
 		if err != nil {
 			return nil, err
-		}
-		p := res.Page
-		if p == nil || before > 0 && p.Oldest >= before {
-			return nil, errors.New("invalid archive page")
 		}
 		for _, post := range p.Posts {
 			if !seen[post.ID] {
@@ -158,6 +177,7 @@ func (c collector) pages(ctx context.Context, e *statsEvent, t *stats.Tracking, 
 	if t.Revision == "" {
 		return all, nil
 	}
+	all.Oldest, all.Newest = recent.Oldest, recent.Newest
 	// If there is a gap after downtime, catch up one page at a time from
 	// the last contiguous ID. Always sample the newest posts as well.
 	newest := max(t.Newest, recent.Newest)
@@ -174,7 +194,7 @@ func (c collector) pages(ctx context.Context, e *statsEvent, t *stats.Tracking, 
 	// Walk older history one page per poll, independently of discovery.
 	if t.Before == 0 {
 		t.Before = recent.Oldest
-	} else if t.Before > 0 {
+	} else if t.Before > 0 && !c.job.matches(*t) {
 		older, err := load(t.Before, 0, nil)
 		if err != nil {
 			return all, err

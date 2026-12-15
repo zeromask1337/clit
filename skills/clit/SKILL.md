@@ -3,7 +3,7 @@ name: clit
 description: Use the clit Telegram CLI as a signed-in user to find chats and contacts, inspect unread messages, search history, send or reply, transfer files, manage groups and notifications, wait for updates, and test bot interactions and invitations.
 ---
 
-Use the project's `./bin/clit` when testing a local build, or the installed `clit`. Run `clit commands` for the offline JSON catalog and `clit COMMAND --help` for flag details. Data commands return one JSON object. `watch` and `stats serve` stream JSON Lines. Preserve the requested `--profile NAME` throughout.
+Use the project's `./bin/clit` when testing a local build, or the installed `clit`. Run `clit commands` for the offline JSON catalog and `clit COMMAND --help` for flag details. Data commands return one JSON object. `watch`, `stats serve` and `stats backfill` stream JSON Lines. Preserve the requested `--profile NAME` throughout.
 
 ## Before acting
 
@@ -42,6 +42,8 @@ Use the project's `./bin/clit` when testing a local build, or the installed `cli
 Use `clit channel stats CHAT` for the current admin reporting period. `clit stats collect CHAT` saves one poll using that channel's configured mode, or counters only for an untracked channel. Use `clit stats list` for the tracking list and `clit stats status` for saved coverage. Both work offline. Pass the same `--db PATH` on each command for a custom archive.
 
 `clit stats track CHAT` adds a broadcast channel by signed ID. Use the default `stats` mode unless the user chooses `--archive content` for post text and metadata or `--archive full` for downloadable media too. A running collector picks up changes. Use `clit stats update CHAT --archive MODE` to change the mode or `clit stats untrack CHAT` to stop tracking and keep the archive. `clit stats serve` polls only the tracking list in the foreground. An explicit `stats serve CHAT` limits the process to one chat.
+
+Use `clit stats backfill CHAT` for one tracked channel's accessible history. It exits after pending downloads finish. `clit stats serve --backfill CHAT` polls the entire tracking list and accelerates history for CHAT. Use one collector per archive. Both commands honor the saved archive mode and use `--interval` for regular statistics. Repeating the command resumes history and file checkpoints. Use `stats status` to inspect progress. The first write upgrades older archives to schema version 3.
 
 A live `stats import-tgstat` uses TGSTAT_TOKEN and API quota. Use it only for requested imports. A saved daily JSON response can be imported offline with the verified signed chat ID and `--file PATH`.
 

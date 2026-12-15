@@ -46,7 +46,7 @@ func scanTracking(row interface{ Scan(...any) error }) (Tracking, error) {
 
 func (s *Store) List(ctx context.Context) ([]Tracking, error) {
 	out := []Tracking{}
-	if s.legacy {
+	if s.version == 1 {
 		return out, nil
 	}
 	rows, err := s.db.QueryContext(ctx, "SELECT "+trackingFields+" FROM tracked_channels ORDER BY chat_id")
@@ -65,7 +65,7 @@ func (s *Store) List(ctx context.Context) ([]Tracking, error) {
 }
 
 func (s *Store) Lookup(ctx context.Context, target string) (Tracking, error) {
-	if !runner.ValidChannelTarget(target) || s.legacy {
+	if !runner.ValidChannelTarget(target) || s.version == 1 {
 		return Tracking{}, ErrNotTracked
 	}
 	query := "SELECT " + trackingFields + " FROM tracked_channels WHERE "

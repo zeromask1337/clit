@@ -250,7 +250,7 @@ func TestSharedCollectorReloadAndRateLimit(t *testing.T) {
 		}
 		var out bytes.Buffer
 		r := runner.Request{Op: "stats serve", Timeout: time.Second, Limit: 10}
-		if err := collectStats(ctx, r, time.Hour, db, file, fetch, json.NewEncoder(&out)); err != nil {
+		if err := collectStats(ctx, r, statsOptions{interval: time.Hour}, db, file, fetch, json.NewEncoder(&out)); err != nil {
 			t.Fatal(err)
 		}
 		if calls != 7 || strings.Contains(out.String(), "secret") || strings.Count(out.String(), "\n") != 3 {
@@ -311,7 +311,7 @@ func TestArchiveHistoryResumesAfterRestart(t *testing.T) {
 			return res, nil
 		}
 		var out bytes.Buffer
-		if err := collectStats(ctx, runner.Request{Op: "stats collect", Target: "@Example"}, time.Hour, db, file, fetch, json.NewEncoder(&out)); err != nil {
+		if err := collectStats(ctx, runner.Request{Op: "stats collect", Target: "@Example"}, statsOptions{interval: time.Hour}, db, file, fetch, json.NewEncoder(&out)); err != nil {
 			t.Fatal(err)
 		}
 		got, err := db.Lookup(ctx, "Example")

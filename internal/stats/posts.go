@@ -72,14 +72,44 @@ func (s *Store) SaveSnapshot(ctx context.Context, t Tracking, details *runner.Ch
 			return err
 		}
 	}
+	if err := savePage(ctx, tx, t, page, at.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SaveHistory advances the cursor and queues media together. A history page
+// isn't a new subscriber observation or a fresh admin report.
+func (s *Store) SaveHistory(ctx context.Context, t Tracking, newest, before int, page runner.ArchivePage, at time.Time) error {
+	if t.Revision == "" || !ValidMode(t.Archive) || newest < t.Newest ||
+		before == 0 || before < -1 || before > t.Before || (before == t.Before && newest == t.Newest) {
+		return errors.New("invalid history progress")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := requireChange(tx.ExecContext(ctx, `UPDATE tracked_channels SET newest_id=?,before_id=?
+		WHERE chat_id=? AND revision=? AND archive=? AND newest_id=? AND before_id=?`,
+		newest, before, t.Chat, t.Revision, t.Archive, t.Newest, t.Before)); err != nil {
+		return err
+	}
+	if err := savePage(ctx, tx, t, page, at.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func savePage(ctx context.Context, tx *sql.Tx, t Tracking, page runner.ArchivePage, at int64) error {
 	for _, p := range page.Posts {
-		if err := savePost(ctx, tx, t, p, at.Unix()); err != nil {
+		if err := savePost(ctx, tx, t, p, at); err != nil {
 			return err
 		}
 	}
 	if t.Archive != Stats {
 		for _, id := range page.Deleted {
-			if _, err := tx.ExecContext(ctx, `UPDATE posts SET deleted_at=? WHERE chat_id=? AND post_id=? AND deleted_at IS NULL`, at.Unix(), t.Chat, id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE posts SET deleted_at=? WHERE chat_id=? AND post_id=? AND deleted_at IS NULL`, at, t.Chat, id); err != nil {
 				return err
 			}
 			if err := removePending(ctx, tx, t.Chat, id, 0); err != nil {
@@ -87,7 +117,7 @@ func (s *Store) SaveSnapshot(ctx context.Context, t Tracking, details *runner.Ch
 			}
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func savePost(ctx context.Context, tx *sql.Tx, t Tracking, p runner.ArchivePost, at int64) error {

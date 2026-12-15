@@ -45,10 +45,33 @@ func statsWait(ctx context.Context, d time.Duration) {
 
 // A single foreground worker per archive owns the schedule. The lock is
 // independent of SQLite so other commands can change the list at any time.
-func collectStats(ctx context.Context, r runner.Request, interval time.Duration, db *stats.Store, path string, fetch statsFetch, enc *json.Encoder) error {
+func collectStats(ctx context.Context, r runner.Request, o statsOptions, db *stats.Store, path string, fetch statsFetch, enc *json.Encoder) error {
 	c := collector{db: db, path: path, fetch: fetch, request: r}
-	if r.Target != "" {
-		return c.single(ctx, interval, enc)
+	if err := c.cleanParts(ctx); err != nil {
+		return err
+	}
+	if r.Op == "stats collect" {
+		return c.single(ctx, o.interval, enc)
+	}
+	var only int64
+	if o.backfill != "" || r.Target != "" {
+		name := o.backfill
+		if name == "" {
+			name = r.Target
+		}
+		t, err := db.Lookup(ctx, name)
+		if errors.Is(err, stats.ErrNotTracked) && o.backfill == "" {
+			return c.single(ctx, o.interval, enc)
+		}
+		if err != nil {
+			return err
+		}
+		if r.Target != "" {
+			only = t.Chat
+		}
+		if o.backfill != "" {
+			c.job = &historyJob{channel: t}
+		}
 	}
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
 	if err != nil {
@@ -61,7 +84,7 @@ func collectStats(ctx context.Context, r runner.Request, interval time.Duration,
 		}
 		return err
 	}
-	err = c.serve(ctx, interval, enc)
+	err = c.serve(ctx, only, o.interval, enc)
 	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		return nil
 	}
@@ -127,17 +150,31 @@ func (c collector) drainTransfers(ctx context.Context, e *statsEvent) error {
 		if err := c.download(ctx, *f, e); err != nil {
 			return err
 		}
-		e.Files++
 	}
 }
 
 // Reload the explicit list while idle and recheck each revision before its
 // poll. Slow or inaccessible channels have their own retry timers. Telegram
 // flood waits apply to the entire worker, including media.
-func (c collector) serve(ctx context.Context, interval time.Duration, enc *json.Encoder) error {
+func (c collector) serve(ctx context.Context, only int64, interval time.Duration, enc *json.Encoder) error {
 	schedules := map[int64]pollSchedule{}
+	failures := map[stats.Transfer]int{}
 	for ctx.Err() == nil {
-		list, err := c.db.List(ctx)
+		var list []stats.Tracking
+		var err error
+		if only == 0 {
+			list, err = c.db.List(ctx)
+		} else {
+			var t stats.Tracking
+			t, err = c.db.Lookup(ctx, strconv.FormatInt(only, 10))
+			if errors.Is(err, stats.ErrNotTracked) && c.job == nil {
+				return nil
+			}
+			if err == nil && c.job != nil && !c.job.matches(t) {
+				return stats.ErrChanged
+			}
+			list = []stats.Tracking{t}
+		}
 		if err != nil {
 			return err
 		}
@@ -150,6 +187,9 @@ func (c collector) serve(ctx context.Context, interval time.Duration, enc *json.
 			}
 			if !time.Now().Before(s.next) {
 				e := c.event(t.Chat)
+				if c.request.Op == "stats backfill" {
+					e.Action = "stats collect"
+				}
 				err := c.poll(ctx, &t, &e)
 				if ctx.Err() != nil {
 					return nil
@@ -159,6 +199,9 @@ func (c collector) serve(ctx context.Context, interval time.Duration, enc *json.
 				}
 				s.schedule(&e, err, interval)
 				if err := enc.Encode(e); err != nil {
+					return err
+				}
+				if err != nil && c.request.Op == "stats backfill" && e.RetryAfter == 0 && !c.job.started {
 					return err
 				}
 				statsWait(ctx, max(250*time.Millisecond, time.Duration(e.RetryAfter)*time.Second))
@@ -172,9 +215,14 @@ func (c collector) serve(ctx context.Context, interval time.Duration, enc *json.
 			}
 		}
 		schedules = active
-		// Transfer one file at a time between rounds. Pending transfers live
-		// in SQLite, so large archives can resume across restarts.
-		file, err := c.db.NextTransfer(ctx, 0, time.Now())
+		if c.job != nil {
+			done, err := c.advanceHistory(ctx, enc, &wake)
+			if err != nil || done || ctx.Err() != nil {
+				return err
+			}
+		}
+		// Bound media work so even multi-gigabyte files yield to polls.
+		file, err := c.db.NextTransfer(ctx, only, time.Now())
 		if err != nil {
 			return err
 		}
@@ -189,16 +237,27 @@ func (c collector) serve(ctx context.Context, interval time.Duration, enc *json.
 			return nil
 		}
 		if errors.Is(err, stats.ErrChanged) {
+			statsWait(ctx, 250*time.Millisecond)
 			continue
 		}
 		e.OK = err == nil
 		if err != nil {
 			e.Error = err.Error()
-		} else {
-			e.Files = 1
 		}
 		if err := enc.Encode(e); err != nil {
 			return err
+		}
+		// The finite command must not hang forever on an inaccessible file.
+		// Successful checkpoints reset the budget. A flood wait is separate.
+		if c.request.Op == "stats backfill" {
+			if err == nil {
+				delete(failures, *file)
+			} else if e.RetryAfter == 0 {
+				failures[*file]++
+				if failures[*file] >= 3 {
+					return errors.New("media still unavailable after three attempts, rerun backfill to resume")
+				}
+			}
 		}
 		statsWait(ctx, max(250*time.Millisecond, time.Duration(e.RetryAfter)*time.Second))
 	}

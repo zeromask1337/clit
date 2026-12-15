@@ -121,3 +121,70 @@ func TestArchiveTransferValidatesMedia(t *testing.T) {
 		t.Fatal(data, err)
 	}
 }
+
+func TestArchivePartBeyondTwoGiB(t *testing.T) {
+	const base = int64(1 << 31)
+	const tail = 123
+	doc := &tg.Document{ID: 42, Size: base + runner.ArchivePartSize + tail}
+	m := &tg.Message{ID: 5, PeerID: &tg.PeerChannel{ChannelID: 91}, Media: &tg.MessageMediaDocument{Document: doc}}
+	var offsets []int64
+	lookups := 0
+	c := fakeClient(new(runner.Events), func(in bin.Encoder, out bin.Decoder) error {
+		switch r := in.(type) {
+		case *tg.ChannelsGetMessagesRequest:
+			lookups++
+			out.(*tg.MessagesMessagesBox).Messages = &tg.MessagesChannelMessages{Messages: []tg.MessageClass{m}}
+		case *tg.UploadGetFileRequest:
+			offsets = append(offsets, r.Offset)
+			if r.Offset < base || r.Offset >= doc.Size {
+				return tgerr.New(400, "OFFSET_INVALID")
+			}
+			n := min(int64(r.Limit), doc.Size-r.Offset)
+			out.(*tg.UploadFileBox).File = &tg.UploadFile{Type: &tg.StorageFileUnknown{}, Bytes: make([]byte, n)}
+		default:
+			t.Errorf("unexpected RPC %T", in)
+		}
+		return nil
+	})
+	c.download = func(loc tg.InputFileLocationClass) *downloader.Builder {
+		return downloader.NewDownloader().Download(c.api, loc)
+	}
+	if _, err := c.ResolveChannel(t.Context(), "@Newsroom"); err != nil {
+		t.Fatal(err)
+	}
+	r := chatRequest("stats part", "-1000000000091")
+	r.Message = 5
+	r.Archive = &runner.ArchiveQuery{MediaID: 42, Size: doc.Size, Offset: base}
+	for _, offset := range []int64{-1, 123, doc.Size, base + 2*runner.ArchivePartSize} {
+		r.Archive.Offset = offset
+		if res := runner.Execute(t.Context(), c, nil, r); res.OK || lookups != 0 {
+			t.Fatal("invalid offset accepted", offset)
+		}
+	}
+	r.Archive.Offset = base
+	if res := runner.Execute(t.Context(), c, nil, r); !res.OK || len(res.Part) != runner.ArchivePartSize || len(offsets) != 4 || offsets[0] != base {
+		t.Fatal(res.Error, len(res.Part), offsets)
+	}
+	r.Archive.Offset += runner.ArchivePartSize
+	if res := runner.Execute(t.Context(), c, nil, r); !res.OK || len(res.Part) != tail || len(offsets) != 5 || offsets[4] != r.Archive.Offset {
+		t.Fatal(res.Error, len(res.Part), offsets)
+	}
+	for i := range 3 {
+		switch i {
+		case 0:
+			m.Noforwards = true
+		case 1:
+			m.Noforwards = false
+			doc.Size++
+		case 2:
+			doc.Size--
+			doc.ID++
+		}
+		if res := runner.Execute(t.Context(), c, nil, r); res.OK || res.Part != nil || len(offsets) != 5 {
+			t.Fatal("accepted protected or changed media")
+		}
+	}
+	if lookups != 5 {
+		t.Fatal("missing permission check", lookups)
+	}
+}

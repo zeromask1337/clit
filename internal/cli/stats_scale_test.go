@@ -63,7 +63,7 @@ func TestCollectorRound(t *testing.T) {
 					return res, nil
 				}
 				var out bytes.Buffer
-				if err := collectStats(ctx, runner.Request{Op: "stats serve"}, time.Hour, db, path, fetch, json.NewEncoder(&out)); err != nil {
+				if err := collectStats(ctx, runner.Request{Op: "stats serve"}, statsOptions{interval: time.Hour}, db, path, fetch, json.NewEncoder(&out)); err != nil {
 					t.Fatal(err)
 				}
 				c, err := db.Coverage(t.Context())

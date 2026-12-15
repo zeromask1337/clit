@@ -4,7 +4,7 @@
 
 Control Telegram from a terminal or coding agent as a signed-in **user**. Find a conversation, read and search messages, reply in a thread, transfer files, manage groups and organize your inbox. Bot tests are available under `clit test`.
 
-Data commands print one JSON object. `watch` and `stats serve` stream JSON Lines. A local daemon per profile keeps the MTProto connection warm. Use [the agent skill](skills/clit/SKILL.md) for automation or run `clit commands` for the machine-readable command catalog.
+Data commands print one JSON object. `watch`, `stats serve` and `stats backfill` stream JSON Lines. A local daemon per profile keeps the MTProto connection warm. Use [the agent skill](skills/clit/SKILL.md) for automation or run `clit commands` for the machine-readable command catalog.
 
 ## Archive channel statistics
 
@@ -19,6 +19,8 @@ clit stats serve
 ```
 
 One foreground collector follows the list. Joining a channel never adds it. Use `clit stats update @ClubPhotos --archive stats` to stop future downloads or `clit stats untrack @ClubPhotos` to stop collection. Both preserve saved data. Check coverage offline with `clit stats status`.
+
+Run `clit stats backfill @ClubPhotos` to finish one tracked channel's accessible history and exit. To keep polling the whole list during and after the backfill, run `clit stats serve --backfill @ClubPhotos`. Both resume saved history and media progress. See [backfill and recovery](docs/stats.md#backfill-and-recovery) for storage, scheduling and timeout details.
 
 ## What's in 1.0
 

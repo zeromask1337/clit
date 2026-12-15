@@ -22,11 +22,14 @@ var schema string
 //go:embed archive.sql
 var archiveSchema string
 
+//go:embed transfers.sql
+var transferSchema string
+
 const applicationID = 0x434c4954 // CLIT
 
 type Store struct {
-	db     *sql.DB
-	legacy bool // read-only access to a version 1 database
+	db      *sql.DB
+	version int
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -81,17 +84,18 @@ func (s *Store) initSchema(ctx context.Context, readOnly, empty bool) error {
 		return err
 	}
 	create := !readOnly && empty && id == 0 && version == 0
-	if !create && (id != applicationID || version < 1 || version > 2) {
+	if !create && (id != applicationID || version < 1 || version > 3) {
 		return errors.New("not a supported clit statistics archive")
 	}
 	if readOnly {
-		s.legacy = version == 1
+		s.version = version
 		return nil
 	}
 	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
 		return err
 	}
-	if version == 2 {
+	s.version = 3
+	if version == 3 {
 		return nil
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -104,7 +108,12 @@ func (s *Store) initSchema(ctx context.Context, readOnly, empty bool) error {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, archiveSchema+"PRAGMA user_version=2;"); err != nil {
+	if version < 2 {
+		if _, err := tx.ExecContext(ctx, archiveSchema); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, transferSchema+"PRAGMA user_version=3;"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -208,7 +217,7 @@ type Coverage struct {
 
 func (s *Store) Coverage(ctx context.Context) ([]Coverage, error) {
 	var samples string
-	if !s.legacy {
+	if s.version >= 2 {
 		samples = ` UNION ALL
 		  SELECT chat_id,'telegram',date(min(saved_at),'unixepoch'),date(max(saved_at),'unixepoch'),0,0,0,max(saved_at)
 		  FROM channel_samples GROUP BY chat_id`

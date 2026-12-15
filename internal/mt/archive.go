@@ -1,6 +1,7 @@
 package mt
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -150,22 +151,30 @@ func locationID(loc tg.InputFileLocationClass) int64 {
 	}
 }
 
-func (c *Client) ArchiveDownload(ctx context.Context, p runner.Peer, id int, mediaID int64, path string) (int64, error) {
+func (c *Client) archiveFile(ctx context.Context, p runner.Peer, id int, mediaID int64) (*runner.Media, tg.InputFileLocationClass, error) {
 	items, protected, err := c.archiveMessages(ctx, p, runner.ArchiveQuery{IDs: []int{id}}, 0, 1)
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
 	unavailable := errors.New("archive media changed or is no longer downloadable")
 	if protected || len(items) != 1 {
-		return 0, unavailable
+		return nil, nil, unavailable
 	}
 	m, ok := items[0].(*tg.Message)
 	if !ok || m.Noforwards {
-		return 0, unavailable
+		return nil, nil, unavailable
 	}
 	info, loc := media(m.Media)
 	if loc == nil || locationID(loc) != mediaID || info.Size <= 0 {
-		return 0, unavailable
+		return nil, nil, unavailable
+	}
+	return info, loc, nil
+}
+
+func (c *Client) ArchiveDownload(ctx context.Context, p runner.Peer, id int, mediaID int64, path string) (int64, error) {
+	info, loc, err := c.archiveFile(ctx, p, id, mediaID)
+	if err != nil {
+		return 0, err
 	}
 	n, err := c.saveDownload(ctx, path, info, loc)
 	if _, ok := tgerr.As(err); ok {
@@ -175,4 +184,27 @@ func (c *Client) ArchiveDownload(ctx context.Context, p runner.Peer, id int, med
 		return 0, errors.New("archive media download failed")
 	}
 	return n, nil
+}
+
+// Refresh the file reference and permissions on every range. WithSize is
+// the absolute end offset, so a resumed read never fetches the prefix.
+func (c *Client) ArchivePart(ctx context.Context, p runner.Peer, id int, q runner.ArchiveQuery) ([]byte, error) {
+	info, loc, err := c.archiveFile(ctx, p, id, q.MediaID)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size != q.Size || q.Offset < 0 || q.Offset >= info.Size {
+		return nil, errors.New("archive media size changed")
+	}
+	n := min(int64(runner.ArchivePartSize), info.Size-q.Offset)
+	var data bytes.Buffer
+	data.Grow(int(n))
+	_, err = c.download(loc).WithOffset(q.Offset).WithSize(q.Offset+n).Stream(ctx, &data)
+	if _, ok := tgerr.As(err); ok {
+		return nil, channelRPCError(err)
+	}
+	if err != nil || int64(data.Len()) != n {
+		return nil, errors.New("archive range download failed")
+	}
+	return data.Bytes(), nil
 }

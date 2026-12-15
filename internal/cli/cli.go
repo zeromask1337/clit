@@ -80,7 +80,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.BoolVar(&r.Fresh, "fresh", false, "Require a new bot membership")
 	f.BoolVar(&r.Debug, "debug", false, "Include stage timings")
 	f.BoolVar(&r.DryRun, "dry-run", false, "Validate and preview offline without a session")
-	f.DurationVar(&r.Timeout, "timeout", 10*time.Second, "Operation timeout (default 10s, maximum 5m)")
+	f.DurationVar(&r.Timeout, "timeout", 10*time.Second, "Request timeout (10s, or 2m for statistics collection and backfill, maximum 5m)")
 	f.IntVar(&r.Limit, "limit", 10, "Maximum results (1–100, default 10, unlimited for watch)")
 	f.StringVar(&r.TopicColor, "topic-color", "", "Fallback icon color in hex (6FB9F0, FFD67E, CB86DB, 8EEE98, FF93B2 or FB6F5F)")
 	f.StringVar(&r.TopicIcon, "topic-icon", "", "Custom emoji ID, or 0 on edit to restore the fallback icon")
@@ -182,6 +182,9 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	}
 	r.Op = name
 	if strings.HasPrefix(name, "stats ") {
+		if !f.Changed("timeout") && oneOf(strings.TrimPrefix(name, "stats "), "backfill serve collect") {
+			r.Timeout = 2 * time.Minute
+		}
 		if err := opt.stats.validate(*r, f); err != nil {
 			return opt, err
 		}
@@ -309,7 +312,7 @@ func Run(ctx context.Context, args []string, out io.Writer) int {
 		return fail(err, 2)
 	}
 	switch op {
-	case "stats collect", "stats serve", "stats status", "stats import-tgstat",
+	case "stats collect", "stats serve", "stats backfill", "stats status", "stats import-tgstat",
 		"stats track", "stats update", "stats untrack", "stats list":
 		if err := opt.runStats(ctx, p, enc); err != nil {
 			return fail(err, 1)

@@ -139,7 +139,7 @@ func TestStatsCollectorRetriesAndPinsID(t *testing.T) {
 			}
 			return runner.Result{Chat: -1000000000091, OK: true, ChannelsResult: runner.ChannelsResult{Stats: s}}, nil
 		}
-		if err := collectStats(ctx, r, time.Hour, db, file, fetch, json.NewEncoder(&out)); err != nil {
+		if err := collectStats(ctx, r, statsOptions{interval: time.Hour}, db, file, fetch, json.NewEncoder(&out)); err != nil {
 			t.Fatal(err)
 		}
 		if calls != 4 || strings.Count(out.String(), "\n") != 3 || strings.Contains(out.String(), "private") || !strings.Contains(out.String(), `"next_in":"3m0s"`) {
