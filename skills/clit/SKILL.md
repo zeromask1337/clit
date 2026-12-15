@@ -41,6 +41,8 @@ Use the project's `./bin/clit` when testing a local build, or the installed `cli
 
 Use `clit test start @ExampleBot --expect 'Welcome'` or `clit test send @ExampleBot --text '/menu'` for assertions. Use `clit test press @ExampleBot --message 42 --button Next --expect Done` with the returned reply ID and exact callback label. Preserve `--group` and `--topic`. For text keyboards use send. Inspect URL buttons separately.
 
+For an isolated group, `clit sandbox inspect @ExampleBot` checks the bot without messaging it. With authorization, `clit sandbox create @ExampleBot` creates a real private basic group containing only the user and that bot. Reuse its signed `chat` ID. Use `clit sandbox send @ExampleBot --group=-12345 --text '/help@ExampleBot'` and `clit sandbox history @ExampleBot --group=-12345 --limit 5` to check membership before sending or reading. Add `--message ID` to a send to reply to a recent bot message and wait for a direct reply. Stop if membership verification fails. All test messages share the same sender ID.
+
 `clit test startgroup 'https://t.me/ExampleBot?startgroup=run_42' --group @Sandbox --expect 'Ready run_42'` verifies membership and starts the bot. A bare startgroup adds and verifies membership. Use `--fresh` only when testing first membership. Never remove an existing member to make a test pass.
 
 ## Report results

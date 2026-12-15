@@ -199,6 +199,8 @@ func (r *Request) Normalize() error {
 		return r.validatePlatform()
 	}
 	switch r.Op {
+	case "sandbox inspect", "sandbox create", "sandbox send", "sandbox history":
+		return r.validateSandbox()
 	case "folder list", "folder create", "folder update", "folder delete", "chat pin", "chat unpin":
 		return r.validateInboxAction()
 	case "check", "join":

@@ -105,6 +105,7 @@ type Result struct {
 	Bot        int64     `json:"bot,omitempty"`
 	Chat       int64     `json:"chat,omitempty"`
 	Membership string    `json:"membership,omitempty"`
+	Sandbox    *Sandbox  `json:"sandbox,omitempty"`
 	Sent       int       `json:"sent,omitempty"`
 	Reply      *Message  `json:"reply,omitempty"`
 	Answer     *Answer   `json:"answer,omitempty"`
@@ -150,6 +151,7 @@ type API interface {
 	MessagingAPI
 	PlatformAPI
 
+	Sandbox(ctx context.Context, username string, chat int64, create bool) (Sandbox, error)
 	Resolve(context.Context, string) (Peer, error)
 	History(context.Context, Peer, int) ([]Message, error)
 	Get(context.Context, Peer, int) (Message, error)

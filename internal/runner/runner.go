@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -20,8 +21,11 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 		if r.Op != "check" && r.Op != "join" && r.Target != "" {
 			res.Preview += " " + r.Target
 		}
-		if (r.Op == "press" || r.Op == "send") && r.Group != "" {
+		if (r.Op == "press" || r.Op == "send" || strings.HasPrefix(r.Op, "sandbox ")) && r.Group != "" {
 			res.Preview += " in " + r.Group
+		}
+		if r.Op == "sandbox create" {
+			res.Preview = "create private basic group with only you and " + r.Target
 		}
 		if r.Op == "startgroup" && r.Payload != "" {
 			res.Preview = "add " + r.Target + " to " + r.Group + " + verify + start"
@@ -43,6 +47,9 @@ func Execute(ctx context.Context, api API, events *Events, r Request) (res Resul
 	}
 	var err error
 	switch r.Op {
+	case "sandbox inspect", "sandbox create", "sandbox send", "sandbox history":
+		res.Action = r.Op
+		err = res.sandbox(ctx, api, events, r, step)
 	case "check", "join":
 		step(r.Op)
 		hash, _ := InviteHash(r.Target)
@@ -101,6 +108,11 @@ func (res *Result) test(ctx context.Context, api API, events *Events, r Request,
 		}
 	}
 	res.Chat = peer.ID
+	return res.interact(ctx, api, events, r, step, bot, peer)
+}
+
+func (res *Result) interact(ctx context.Context, api API, events *Events, r Request, step func(string), bot, peer Peer) error {
+	var err error
 	var already bool
 	if r.Op == "startgroup" {
 		step("membership")
@@ -119,6 +131,8 @@ func (res *Result) test(ctx context.Context, api API, events *Events, r Request,
 		}
 	}
 	filter := match{chat: peer.ID, sender: bot.ID, topic: r.Topic, expect: r.Expect}
+	// Ignore unsolicited setup notices when testing a reply to the bot.
+	filter.directReply = r.Op == "sandbox send" && r.Message > 0
 	var data []byte
 	if r.Op == "press" {
 		step("inspect button")
@@ -181,6 +195,13 @@ func (res *Result) test(ctx context.Context, api API, events *Events, r Request,
 	case r.Op == "send":
 		step("send")
 		res.Sent, err = api.Send(ctx, peer, r.Text, r.Topic)
+	case r.Op == "sandbox send":
+		step("verify sandbox")
+		if err := res.verifySend(ctx, api, r); err != nil {
+			return err
+		}
+		step("send")
+		res.Sent, err = api.Post(ctx, peer, Post{Text: r.Text, ReplyTo: r.Message})
 	case r.Op == "press":
 		step("press")
 		var answer Answer

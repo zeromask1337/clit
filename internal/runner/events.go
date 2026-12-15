@@ -107,6 +107,7 @@ type match struct {
 	after, topic, replyTo int
 	menu                  *Message
 	expect                string
+	directReply           bool
 }
 
 func (f match) accepts(m Message, history bool) bool {
@@ -121,6 +122,9 @@ func (f match) accepts(m Message, history bool) bool {
 	}
 	if m.ID <= f.after {
 		return false
+	}
+	if f.directReply {
+		return f.replyTo > 0 && m.ReplyTo == f.replyTo
 	}
 	// A top-level topic reference serves as the thread ID, not a direct reply.
 	return f.replyTo == 0 || m.ReplyTo == 0 || m.ReplyTo == f.replyTo || (m.Topic != 0 && m.ReplyTo == m.Topic)

@@ -202,6 +202,31 @@ clit test press @ExampleBot --message 42 --button Next --expect 'Page 2'
 
 Use the ID in `reply.id` and the exact label in `reply.buttons` for a callback. The result separates the callback acknowledgement in `answer` from the message or changed menu in `reply`. A button with a URL must be inspected separately. A regular text keyboard can be exercised with `test send`. Buttons that require a password or WebView need a Telegram client.
 
+### Test a group with just one bot
+
+Use `sandbox inspect @ExampleBot` to check a bot's group permissions without sending a message. If `sandbox.can_join` is true, `sandbox create` can invite it to a **real private basic group** with your signed-in account. Each call creates a new group. Run it once, then reuse the negative `chat` ID from the result.
+
+```sh
+clit sandbox inspect @ExampleBot
+clit sandbox create @ExampleBot --dry-run
+clit sandbox create @ExampleBot
+
+# Substitute the returned group ID and a recent message ID from the bot.
+clit sandbox inspect @ExampleBot --group=-12345
+clit sandbox send @ExampleBot --group=-12345 --text 'The blue box has 53 tokens.' --no-wait
+clit sandbox send @ExampleBot --group=-12345 --text '/help@ExampleBot'
+clit sandbox send @ExampleBot --group=-12345 --message 678 --text 'How many tokens are in the blue box?'
+clit sandbox history @ExampleBot --group=-12345 --limit 8
+```
+
+For a group, `sandbox.verified` confirms that you own it and the named bot is its only other member, without admin rights. Each send rechecks membership immediately before sending. Telegram handles the check and the send as separate requests. The CLI rejects channels, supergroups and direct messages. No invite link is shared. The group persists after the test.
+
+If creation fails with `"done":["created"]`, the group already exists. Check the returned `chat` in Telegram before retrying the invitation. Verify it with `sandbox inspect @ExampleBot --group=-12345` before using it.
+
+`sandbox.reads_all` reports Telegram's [group privacy setting](https://core.telegram.org/bots/features#privacy-mode). A bot can receive a message and still choose to ignore it. Test context by comparing an ordinary fact with the same fact sent as a reply. All your test messages have the same sender ID. Speaker labels simulate a conversation but cannot test per-user permissions.
+
+`--message` selects a message from this bot in the last 50 group messages. Unless you pass `--no-wait`, the CLI waits for a direct reply to your new message, so a separate setup notice cannot be mistaken for the answer. Use `sandbox history` to check unthreaded responses or a timeout. Check Telegram before repeating an uncertain create or send.
+
 ### Group starts
 
 ```sh

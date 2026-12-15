@@ -17,6 +17,9 @@ func TestCrossGroupOptions(t *testing.T) {
 		{Op: "watch", Target: "@Team", ForumsOptions: ForumsOptions{TopicIcon: "1"}},
 		{Op: "folder list", GroupsOptions: GroupsOptions{InviteLink: "t.me/+example"}},
 		{Op: "media photo", Target: "me", File: "/tmp/example.jpg", PlatformOptions: PlatformOptions{StoryID: 1}},
+		{Op: "sandbox create", Target: "@ExampleBot", Text: "ignored"},
+		{Op: "sandbox send", Target: "@ExampleBot", Group: "-73", Text: "test", ReplyTo: 42},
+		{Op: "sandbox send", Target: "@ExampleBot", Group: "-73", Text: "test", MessagingOptions: MessagingOptions{Schedule: "later"}},
 	}
 	for _, r := range requests {
 		r.Limit, r.Timeout = 10, time.Second
