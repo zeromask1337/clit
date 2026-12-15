@@ -8,7 +8,7 @@ Data commands print one JSON object, except for `watch`, which streams JSON Line
 
 ## What's in 1.0
 
-Start with the [upgrade guide](docs/upgrade.md) if you have a daemon from a previous version. The [GitHub release](https://github.com/zeromask1337/clit/releases/tag/v1.0.0) includes macOS and Linux binaries for arm64 and amd64, plus SHA-256 checksums.
+Start with the [upgrade guide](docs/upgrade.md) if you have a daemon from a previous version. The [1.0.1 release](https://github.com/zeromask1337/clit/releases/tag/v1.0.1) includes macOS and Linux binaries for arm64 and amd64, plus SHA-256 checksums.
 
 | Guide | What you can do |
 | --- | --- |
