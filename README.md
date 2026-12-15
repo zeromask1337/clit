@@ -2,13 +2,15 @@
 
 # clit · CLI Telegram
 
-Control Telegram from a terminal or coding agent as a signed-in **user**. Find a conversation, read and search messages, reply in a thread, transfer files, manage groups and organize your inbox. Bot tests are available under `clit test`.
+Control Telegram from a terminal or coding agent as a signed-in **user**. Find a conversation, read and search messages, reply in a thread, transfer files, manage groups and organize your inbox. Bot tests are available under `clit test` and `clit sandbox`.
 
 Data commands print one JSON object, except for `watch`, which streams JSON Lines. A local daemon per profile keeps the MTProto connection warm. Use [the agent skill](skills/clit/SKILL.md) for automation or run `clit commands` for the machine-readable command catalog.
 
-## What's in 1.0
+## What's in 1.1
 
-Start with the [upgrade guide](docs/upgrade.md) if you have a daemon from a previous version. The [1.0.1 release](https://github.com/zeromask1337/clit/releases/tag/v1.0.1) includes macOS and Linux binaries for arm64 and amd64, plus SHA-256 checksums.
+Version 1.1.0 adds [bot sandboxes](#test-a-group-with-just-one-bot). Inspect a bot, create a private group with it, send test messages and read the group's history. The CLI checks who is in the group before reading or sending.
+
+Start with the [upgrade guide](docs/upgrade.md) if you have a daemon from a previous version. [GitHub Releases](https://github.com/zeromask1337/clit/releases) lists macOS and Linux binaries for arm64 and amd64, plus SHA-256 checksums.
 
 | Guide | What you can do |
 | --- | --- |
