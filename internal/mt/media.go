@@ -122,6 +122,10 @@ func (c *Client) Download(ctx context.Context, p runner.Peer, id int, path strin
 	if location == nil || info.Size <= 0 {
 		return 0, errors.New("expected a downloadable photo or document")
 	}
+	return c.saveDownload(ctx, path, info, location)
+}
+
+func (c *Client) saveDownload(ctx context.Context, path string, info *runner.Media, location tg.InputFileLocationClass) (int64, error) {
 	// Publish only complete private files. Link fails if the destination has
 	// appeared during the transfer, even if it is a dangling symlink.
 	f, err := os.CreateTemp(filepath.Dir(path), ".clit-download-*")

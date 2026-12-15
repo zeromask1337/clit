@@ -120,6 +120,19 @@ var sections = []section{
 		{"channel inspect", "CHAT", "", "", "Show channel or supergroup details and available counts"},
 		{"channel stats", "CHAT", "", "", "Get channel or supergroup statistics for the reporting period"},
 	}},
+	{"Statistics archive", "local-write", []command{
+		{"stats collect", "CHAT", "", "db", "Poll one channel once using its configured archive mode, or stats only if untracked"},
+		{"stats serve", "[CHAT]", "", "db interval backfill", "Poll tracked channels or only CHAT. Optionally backfill one tracked channel between polls. Streams JSON Lines"},
+	}},
+	{"Local statistics tools", "local", []command{
+		{"stats backfill", "CHAT", "", "db interval timeout debug dry-run", "Finish one tracked channel's history and pending downloads, polling statistics independently. Streams JSON Lines"},
+		{"stats track", "CHAT", "", "archive db timeout dry-run", "Resolve a broadcast channel and add its signed ID to the local tracking list"},
+		{"stats update", "CHAT", "archive", "db dry-run", "Change one tracked channel's archive mode and keep saved data"},
+		{"stats untrack", "CHAT", "", "db dry-run", "Stop tracking a channel and keep its archive"},
+		{"stats list", "", "", "db dry-run", "List tracked channels and their archive modes offline"},
+		{"stats status", "", "", "db", "Show saved coverage by chat and source without connecting to Telegram"},
+		{"stats import-tgstat", "CHAT", "", "db start-date end-date metric file timeout dry-run", "Import daily TGStat data using @username, both dates and TGSTAT_TOKEN, or a signed ID and --file with a saved JSON response"},
+	}},
 	{"Channels and supergroups", "write", []command{
 		{"channel create", "", "title", "channel-about", "Create a private broadcast channel"},
 		{"supergroup create", "", "title", "channel-about", "Create a private supergroup"},
@@ -226,7 +239,7 @@ func (c command) flags(effect string) string {
 	if effect != "local" {
 		flags += " dry-run debug timeout"
 	}
-	if c.target == "CHAT" {
+	if c.target == "CHAT" || c.target == "[CHAT]" {
 		flags += " chat"
 	}
 	return flags
@@ -244,12 +257,18 @@ func (c command) usage(f *pflag.FlagSet) string {
 			flag += " N"
 		case "message", "before", "after", "topic", "reply-to", "folder":
 			flag += " ID"
-		case "to", "group":
+		case "to", "group", "backfill":
 			flag += " CHAT"
 		case "from":
 			flag += " PEER"
-		case "file", "output":
+		case "file", "output", "db":
 			flag += " PATH"
+		case "interval":
+			flag += " DURATION"
+		case "archive":
+			flag += " MODE"
+		case "start-date", "end-date":
+			flag += " YYYY-MM-DD"
 		case "query", "expect", "poll-answer":
 			flag += " TEXT"
 		default:
@@ -288,7 +307,7 @@ work as --chat=-100… or after --. BOT accepts @username or a user ID.
 Starts also accept t.me links. Only bot tests wait for a reply automatically.
 
 Use --profile NAME to select an account (CLIT_PROFILE or default).
-Data commands print one JSON result. Watch streams JSON Lines. Use --dry-run
+Data commands print one JSON result. Watch, stats serve and stats backfill stream JSON Lines. Use --dry-run
 (offline), --timeout 10s (up to 5m) and --debug. Run clit COMMAND --help for details.
 
   clit dialogs --unread --limit 5

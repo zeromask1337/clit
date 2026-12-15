@@ -70,6 +70,7 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		"stars balance": "", "stars history": "--stars-direction outbound --cursor secret",
 		"secret requests": "--limit 5",
 		"channel inspect": "@Newsroom", "channel stats": "-1000000000090",
+		"stats collect": "@Newsroom --db ./secret", "stats serve": "-1000000000091 --interval 6h",
 		"channel create": "--title secret --channel-about secret", "supergroup create": "--title secret",
 		"channel title": "@Sandbox --title secret", "channel about": "@Newsroom --channel-about secret",
 		"channel username": "@Newsroom --channel-username secret", "channel signatures": "@Newsroom --channel-signatures profiles",

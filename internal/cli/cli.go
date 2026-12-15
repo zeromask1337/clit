@@ -23,6 +23,7 @@ const Version = "1.0.1"
 type options struct {
 	profile string
 	login   local.LoginOptions
+	stats   statsOptions
 	request runner.Request
 	flags   *pflag.FlagSet
 	help    string
@@ -49,7 +50,7 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.StringVar(&r.Group, "group", "", "Bot test group username or signed ID")
 	f.StringVar(&r.Text, "text", "", "Message text, caption or poll question (plain by default)")
 	stdin := f.Bool("stdin", false, "Read text from stdin, preserving newlines, instead of --text")
-	f.StringVar(&r.File, "file", "", "Local upload path (repeat for media album)")
+	f.StringVar(&r.File, "file", "", "Local input path (repeat for media album)")
 	f.StringVar(&r.Output, "output", "", "New local file path, never overwritten")
 	f.StringVar(&r.To, "to", "", "Destination chat for a forward")
 	f.StringVar(&r.From, "from", "", "Only messages from this sender")
@@ -79,12 +80,13 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	f.BoolVar(&r.Fresh, "fresh", false, "Require a new bot membership")
 	f.BoolVar(&r.Debug, "debug", false, "Include stage timings")
 	f.BoolVar(&r.DryRun, "dry-run", false, "Validate and preview offline without a session")
-	f.DurationVar(&r.Timeout, "timeout", 10*time.Second, "Operation timeout (default 10s, maximum 5m)")
+	f.DurationVar(&r.Timeout, "timeout", 10*time.Second, "Request timeout (10s, or 2m for statistics collection and backfill, maximum 5m)")
 	f.IntVar(&r.Limit, "limit", 10, "Maximum results (1–100, default 10, unlimited for watch)")
 	f.StringVar(&r.TopicColor, "topic-color", "", "Fallback icon color in hex (6FB9F0, FFD67E, CB86DB, 8EEE98, FF93B2 or FB6F5F)")
 	f.StringVar(&r.TopicIcon, "topic-icon", "", "Custom emoji ID, or 0 on edit to restore the fallback icon")
 	platformFlags(f, r)
 	channelFlags(f, r)
+	opt.stats.flags(f)
 	groupFlags(f, r)
 	inboxFlags(f, r)
 	f.StringVar(&r.Format, "format", "", "Text or caption format (plain, markdown or html, default plain)")
@@ -165,8 +167,8 @@ func parseInput(args []string, in io.Reader) (options, error) {
 	if bad != nil {
 		return opt, bad
 	}
-	if cmd.target != "" && !f.Changed("chat") {
-		if len(a) != 1 {
+	if cmd.target != "" && !f.Changed("chat") && !(cmd.target == "[CHAT]" && len(a) == 0) {
+		if len(a) != 1 || a[0] == "" {
 			return opt, fmt.Errorf("%s requires one %s", name, strings.ToLower(cmd.target))
 		}
 		r.Target = a[0]
@@ -179,7 +181,15 @@ func parseInput(args []string, in io.Reader) (options, error) {
 		}
 	}
 	r.Op = name
-	if effect == "local" {
+	if strings.HasPrefix(name, "stats ") {
+		if !f.Changed("timeout") && oneOf(strings.TrimPrefix(name, "stats "), "backfill serve collect") {
+			r.Timeout = 2 * time.Minute
+		}
+		if err := opt.stats.validate(*r, f); err != nil {
+			return opt, err
+		}
+	}
+	if effect == "local" || name == "stats serve" && r.Target == "" {
 		return opt, nil
 	}
 	// Keep the original bot and invitation operations distinct on the socket.
@@ -302,6 +312,12 @@ func Run(ctx context.Context, args []string, out io.Writer) int {
 		return fail(err, 2)
 	}
 	switch op {
+	case "stats collect", "stats serve", "stats backfill", "stats status", "stats import-tgstat",
+		"stats track", "stats update", "stats untrack", "stats list":
+		if err := opt.runStats(ctx, p, enc); err != nil {
+			return fail(err, 1)
+		}
+		return 0
 	case "login":
 		var st local.Status
 		st, err = p.Login(ctx, opt.login)

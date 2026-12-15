@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -34,7 +35,7 @@ func channelRPCError(err error) error {
 			"USERNAME_INVALID", "USERNAME_OCCUPIED", "USERNAME_NOT_OCCUPIED", "USERNAME_PURCHASE_AVAILABLE":
 			return fmt.Errorf("Telegram rejected the channel request (%s)", rpc.Type)
 		case "FLOOD_WAIT":
-			return fmt.Errorf("Telegram rate limit, wait %d seconds", rpc.Argument)
+			return runner.ChannelRateLimit(rpc.Argument)
 		}
 	}
 	return errors.New("Telegram channel request failed")
@@ -75,6 +76,11 @@ func matchingChannel(chats []tg.ChatClass, id int64) (*tg.Channel, error) {
 	for _, raw := range chats {
 		ch, ok := raw.(*tg.Channel)
 		if !ok || ch.ID != id {
+			continue
+		}
+		// Telegram can repeat the selected channel in getFullChannel's
+		// chats vector. Only identical copies are unambiguous.
+		if found != nil && reflect.DeepEqual(found, ch) {
 			continue
 		}
 		if found != nil || ch.Min || ch.Monoforum || ch.Broadcast == ch.Megagroup || id <= 0 || id > constant.MaxTDLibChannelID {
