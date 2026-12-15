@@ -21,7 +21,25 @@ func acknowledged(ok bool, err error) error {
 
 func (c *Client) Read(ctx context.Context, p runner.Peer, through int) error {
 	if p.Kind == "channel" || p.Kind == "supergroup" {
-		return acknowledged(c.api.ChannelsReadHistory(ctx, &tg.ChannelsReadHistoryRequest{Channel: channel(p), MaxID: through}))
+		ok, err := c.api.ChannelsReadHistory(ctx, &tg.ChannelsReadHistoryRequest{Channel: channel(p), MaxID: through})
+		if err != nil || ok {
+			return err
+		}
+		// Telegram can return false when clearing a manual unread mark
+		// without advancing the inbox cursor. Verify just this dialog
+		// without repeating the write or marking newer messages as read.
+		page, err := c.api.MessagesGetPeerDialogs(ctx, []tg.InputDialogPeerClass{&tg.InputDialogPeer{Peer: input(p)}})
+		if err != nil {
+			return messagingRPCError(err)
+		}
+		if len(page.Dialogs) == 1 {
+			d, ok := page.Dialogs[0].(*tg.Dialog)
+			if ok && peerID(d.Peer) == p.ID && !d.UnreadMark &&
+				(d.ReadInboxMaxID >= through || d.UnreadCount == 0 && d.TopMessage >= through) {
+				return nil
+			}
+		}
+		return errors.New("could not verify the read status of the selected chat")
 	}
 	_, err := c.api.MessagesReadHistory(ctx, &tg.MessagesReadHistoryRequest{Peer: input(p), MaxID: through})
 	return err
@@ -108,8 +126,11 @@ func (c *Client) CreateGroup(ctx context.Context, title string, user runner.Peer
 	if err := c.apply(ctx, resp.Updates); err != nil {
 		return id, err
 	}
-	if id == 0 || len(resp.MissingInvitees) != 0 {
+	if id == 0 {
 		return id, errors.New("group creation or invitation unconfirmed, check Telegram before retrying")
+	}
+	if len(resp.MissingInvitees) != 0 {
+		return id, errors.New("group created but the invited user was not added. Use the returned chat ID with group add")
 	}
 	return id, nil
 }

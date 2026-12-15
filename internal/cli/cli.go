@@ -18,7 +18,7 @@ import (
 	"github.com/spf13/pflag"
 )
 
-const Version = "1.0.0"
+const Version = "1.0.1"
 
 type options struct {
 	profile string
