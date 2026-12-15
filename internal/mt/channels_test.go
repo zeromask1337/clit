@@ -286,6 +286,30 @@ func TestChannelInspection(t *testing.T) {
 	}
 }
 
+func TestChannelInspectionRepeatedChannel(t *testing.T) {
+	first := &tg.Channel{ID: 91, Broadcast: true, Title: "News", Username: "Newsroom", AccessHash: 199}
+	repeated := *first
+	client := fakeClient(new(runner.Events), func(in bin.Encoder, out bin.Decoder) error {
+		if _, ok := in.(*tg.ChannelsGetFullChannelRequest); !ok {
+			t.Fatalf("unexpected RPC %T", in)
+		}
+		*out.(*tg.MessagesChatFull) = tg.MessagesChatFull{
+			FullChat: &tg.ChannelFull{ID: 91, CanViewStats: true},
+			Chats:    []tg.ChatClass{first, &repeated},
+		}
+		return nil
+	})
+	r := chatRequest("channel inspect", "@Newsroom")
+	res := runner.Execute(t.Context(), client, nil, r)
+	if !res.OK || res.Chat != channelID(91) || res.Channel == nil || !res.Channel.CanViewStats || res.Channel.Username != "Newsroom" {
+		t.Fatal(res.Error)
+	}
+	repeated.AccessHash++
+	if res := runner.Execute(t.Context(), client, nil, r); res.OK || res.Channel != nil {
+		t.Fatal("accepted conflicting channel records")
+	}
+}
+
 func TestChannelStatistics(t *testing.T) {
 	client := fakeClient(new(runner.Events), func(in bin.Encoder, out bin.Decoder) error {
 		period := tg.StatsDateRangeDays{MinDate: 100, MaxDate: 200}

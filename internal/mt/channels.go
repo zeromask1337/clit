@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -75,6 +76,11 @@ func matchingChannel(chats []tg.ChatClass, id int64) (*tg.Channel, error) {
 	for _, raw := range chats {
 		ch, ok := raw.(*tg.Channel)
 		if !ok || ch.ID != id {
+			continue
+		}
+		// Telegram can repeat the selected channel in getFullChannel's
+		// chats vector. Only identical copies are unambiguous.
+		if found != nil && reflect.DeepEqual(found, ch) {
 			continue
 		}
 		if found != nil || ch.Min || ch.Monoforum || ch.Broadcast == ch.Megagroup || id <= 0 || id > constant.MaxTDLibChannelID {
