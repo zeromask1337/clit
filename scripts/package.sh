@@ -18,7 +18,7 @@ for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
     GOOS=$os GOARCH=$arch go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o "$stage/$name/clit" .
     cp README.md "$stage/$name/"
     mkdir -p "$stage/$name/assets" "$stage/$name/skills/clit/agents" "$stage/$name/docs"
-    cp assets/icon.svg "$stage/$name/assets/"
+    cp assets/icon.gif "$stage/$name/assets/"
     cp skills/clit/SKILL.md "$stage/$name/skills/clit/"
     cp skills/clit/agents/openai.yaml "$stage/$name/skills/clit/agents/"
     cp docs/*.md "$stage/$name/docs/"
