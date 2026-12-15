@@ -16,6 +16,7 @@ import (
 )
 
 type Client struct {
+	self     int64
 	download func(tg.InputFileLocationClass) *downloader.Builder
 	api      *tg.Client
 	peers    *peers.Manager
@@ -24,7 +25,7 @@ type Client struct {
 }
 
 func New(u *user.User) *Client {
-	return &Client{download: u.Client().Download, api: u.API(), peers: u.Peers(), apply: u.Updates().Handle, track: u.Updates().TrackChannel}
+	return &Client{self: u.ID(), download: u.Client().Download, api: u.API(), peers: u.Peers(), apply: u.Updates().Handle, track: u.Updates().TrackChannel}
 }
 
 func channelID(id int64) int64 {

@@ -75,6 +75,14 @@ var sections = []section{
 		{"test send", "BOT", "text", "group topic expect no-wait", "Send and check a bot reply"},
 		{"test press", "BOT", "message button", "group topic expect no-wait", "Press a callback and check the response"},
 	}},
+	{"Inspect bot sandboxes", "read", []command{
+		{"sandbox inspect", "@BOT", "", "group", "Check bot capabilities and optionally verify the sandbox membership"},
+		{"sandbox history", "@BOT", "group", "limit", "Read recent messages after verifying the sandbox membership"},
+	}},
+	{"Create and use bot sandboxes", "write", []command{
+		{"sandbox create", "@BOT", "", "", "Create a real private basic group with just you and the bot"},
+		{"sandbox send", "@BOT", "group text", "message expect no-wait", "Recheck membership and send text. Use --message to reply to a recent bot message and wait for a direct reply"},
+	}},
 	{"Forums", "write", []command{
 		{"forum enable", "CHAT", "", "", "Enable topics in a supergroup"},
 		{"forum disable", "CHAT", "", "confirm", "Disable topics for the supergroup, requires --confirm to execute"},
@@ -244,7 +252,13 @@ func (c command) usage(f *pflag.FlagSet) string {
 			flag += " N"
 		case "message", "before", "after", "topic", "reply-to", "folder":
 			flag += " ID"
-		case "to", "group":
+		case "group":
+			if strings.HasPrefix(c.name, "sandbox ") {
+				flag += " ID"
+			} else {
+				flag += " CHAT"
+			}
+		case "to":
 			flag += " CHAT"
 		case "from":
 			flag += " PEER"
@@ -286,6 +300,7 @@ func printHelp(w io.Writer, f *pflag.FlagSet, commandName string) {
 CHAT is @username, a signed ID, or me for Saved Messages. Negative IDs also
 work as --chat=-100… or after --. BOT accepts @username or a user ID.
 Starts also accept t.me links. Only bot tests wait for a reply automatically.
+Sandbox commands require @username and use a negative basic group ID for --group.
 
 Use --profile NAME to select an account (CLIT_PROFILE or default).
 Data commands print one JSON result. Watch streams JSON Lines. Use --dry-run
