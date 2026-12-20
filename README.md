@@ -1,6 +1,6 @@
 <img src="assets/icon.gif" width="64" height="64" alt="">
 
-# clit - 
+# clit
 
 Control Telegram from a terminal or coding agent as a signed-in user.
 
