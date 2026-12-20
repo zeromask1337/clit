@@ -54,7 +54,7 @@ Or install the latest release for macOS or Linux (arm64 or amd64):
 curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh
 ```
 
-Pin a release by piping to `sh -s -- --version 1.0.1`. The installer verifies the archive against `SHA256SUMS`, replaces `clit` in `~/.local/bin` by default, and accepts `CLIT_INSTALL_DIR` for another directory. You can also download an archive from [GitHub Releases](https://github.com/zeromask1337/clit/releases) or [build from source](#try-it-offline).
+Pin a release by piping to `sh -s -- --version 1.0.1`. The installer verifies the archive against `SHA256SUMS`, replaces `clit` in `~/.local/bin` by default, and accepts `CLIT_INSTALL_DIR` for another directory. For all versions except unsigned 1.0.0 and 1.0.1, the installer requires `openssl` to verify the [signed checksum manifest](docs/release-signing.md). You can also download an archive from [GitHub Releases](https://github.com/zeromask1337/clit/releases) or [build from source](#try-it-offline).
 
 ## Try it offline
 
@@ -285,6 +285,6 @@ go test -tags telegramtest ./...
 go vet ./...
 ```
 
-Run `scripts/package.sh` to build macOS and Linux archives with checksums under `bin/release`.
+Follow the [release signing instructions](docs/release-signing.md) and run `scripts/package.sh` to build macOS and Linux archives with checksums under `bin/release`.
 
 Tests run offline after dependency download. They use synthetic Telegram RPC responses, temporary files and real local Unix sockets. No Telegram account is required.
