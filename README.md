@@ -4,17 +4,19 @@
 
 Control Telegram from a terminal or coding agent as a signed-in user.
 
-**Install:** with [Homebrew](https://brew.sh) on macOS or Linux, run `brew install zeromask1337/tap/clit`. Or install the latest release for macOS or Linux (arm64 or amd64):
+With [Homebrew](https://brew.sh) on macOS or Linux:
+
+```sh
+brew install zeromask1337/tap/clit
+```
+
+Or install the latest release for macOS or Linux (arm64 or amd64):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh
 ```
 
-Pin a release with `sh -s -- --version 1.0.1`. The installer verifies the archive against `SHA256SUMS` and replaces `clit` in `~/.local/bin` by default (set `CLIT_INSTALL_DIR` for another directory). Or download an archive from [GitHub Releases](https://github.com/zeromask1337/clit/releases), or build from source with Go 1.26+:
-
-```sh
-go build -o bin/clit .
-```
+Pin a release with `sh -s -- --version 1.0.1`. The installer verifies the archive against `SHA256SUMS` and replaces `clit` in `~/.local/bin` by default (set `CLIT_INSTALL_DIR` for another directory). Or download an archive from [GitHub Releases](https://github.com/zeromask1337/clit/releases).
 
 Data commands return one JSON object. `watch`, `stats serve` and `stats backfill` stream JSON Lines.
 
@@ -23,7 +25,7 @@ Data commands return one JSON object. `watch`, `stats serve` and `stats backfill
 Copy this prompt into a coding agent working in this repo:
 
 ```text
-Set up clit: install it (Homebrew, the release installer, or `go build -o bin/clit .` with Go 1.26+), then run `clit --help`. Run `clit login` and let me enter my own Telegram API ID and hash from https://my.telegram.org/apps and complete QR or phone login interactively. Never ask for or log API credentials, login codes, or session files. After login, verify with `clit status` and `clit me`.
+Set up clit: install it with Homebrew or the release installer, then run `clit --help`. Run `clit login` and let me enter my own Telegram API ID and hash from https://my.telegram.org/apps and complete QR or phone login interactively. Never ask for or log API credentials, login codes, or session files. After login, verify with `clit status` and `clit me`.
 ```
 
 Or manually:
