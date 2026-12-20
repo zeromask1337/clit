@@ -1,6 +1,6 @@
 <img src="assets/icon.gif" width="64" height="64" alt="">
 
-# clit
+# clit - 
 
 Control Telegram from a terminal or coding agent as a signed-in user.
 
@@ -17,7 +17,7 @@ Data commands return one JSON object. `watch`, `stats serve` and `stats backfill
 Copy this prompt into a coding agent working in this repo:
 
 ```text
-Set up clit and verify my login end to end. Build or install the binary (use a prebuilt release binary or `go build -o bin/clit .` with Go 1.26+), then run `clit --help` to confirm the CLI works. Run `clit login` for me to complete interactively: I will supply my own Telegram API ID and API hash from https://my.telegram.org/apps at the hidden prompts and finish QR or phone/code login myself. If you cannot hand me an interactive terminal, ask me to run `clit login` myself and then continue. Never ask me to paste API credentials, login codes, QR contents, or session files into chat, and never log or save them. After login, run `clit status` and `clit me` and report whether the profile is signed in.
+Set up clit: build or install it (a prebuilt release binary or `go build -o bin/clit .` with Go 1.26+), then run `clit --help`. Run `clit login` and let me enter my own Telegram API ID and hash from https://my.telegram.org/apps and complete QR or phone login interactively. Never ask for or log API credentials, login codes, or session files. After login, verify with `clit status` and `clit me`.
 ```
 
 Or manually:
