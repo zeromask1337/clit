@@ -4,7 +4,13 @@
 
 Control Telegram from a terminal or coding agent as a signed-in user.
 
-**Install:** download a prebuilt macOS or Linux binary from [GitHub Releases](https://github.com/zeromask1337/clit/releases), or build from source with Go 1.26+:
+**Install:** with [Homebrew](https://brew.sh) on macOS or Linux, run `brew install zeromask1337/tap/clit`. Or install the latest release for macOS or Linux (arm64 or amd64):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh
+```
+
+Pin a release with `sh -s -- --version 1.0.1`. The installer verifies the archive against `SHA256SUMS` and replaces `clit` in `~/.local/bin` by default (set `CLIT_INSTALL_DIR` for another directory). Or download an archive from [GitHub Releases](https://github.com/zeromask1337/clit/releases), or build from source with Go 1.26+:
 
 ```sh
 go build -o bin/clit .
