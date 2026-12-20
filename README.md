@@ -40,6 +40,22 @@ Start with the [upgrade guide](docs/upgrade.md) if you have a daemon from a prev
 
 The CLI uses gotd's Telegram API over MTProto. Its catalog covers a subset of Telegram. Live voice and video, encrypted secret-chat messaging, and sending payments remain outside this release.
 
+## Install
+
+With [Homebrew](https://brew.sh) on macOS or Linux:
+
+```sh
+brew install zeromask1337/tap/clit
+```
+
+Or install the latest release for macOS or Linux (arm64 or amd64):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh
+```
+
+Pin a release by piping to `sh -s -- --version 1.0.1`. The installer verifies the archive against `SHA256SUMS`, replaces `clit` in `~/.local/bin` by default, and accepts `CLIT_INSTALL_DIR` for another directory. You can also download an archive from [GitHub Releases](https://github.com/zeromask1337/clit/releases) or [build from source](#try-it-offline).
+
 ## Try it offline
 
 Build with Go 1.26 or newer on macOS or Linux.
