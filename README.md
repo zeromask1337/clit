@@ -23,7 +23,7 @@ Data commands return one JSON object. `watch`, `stats serve` and `stats backfill
 Copy this prompt into a coding agent working in this repo:
 
 ```text
-Set up clit: build or install it (a prebuilt release binary or `go build -o bin/clit .` with Go 1.26+), then run `clit --help`. Run `clit login` and let me enter my own Telegram API ID and hash from https://my.telegram.org/apps and complete QR or phone login interactively. Never ask for or log API credentials, login codes, or session files. After login, verify with `clit status` and `clit me`.
+Set up clit: install it (Homebrew, the release installer, or `go build -o bin/clit .` with Go 1.26+), then run `clit --help`. Run `clit login` and let me enter my own Telegram API ID and hash from https://my.telegram.org/apps and complete QR or phone login interactively. Never ask for or log API credentials, login codes, or session files. After login, verify with `clit status` and `clit me`.
 ```
 
 Or manually:
