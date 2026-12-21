@@ -3,6 +3,7 @@
 set -eu
 
 repo="zeromask1337/clit"
+action=install
 version="${CLIT_VERSION:-}"
 install_dir="${CLIT_INSTALL_DIR:-$HOME/.local/bin}"
 
@@ -15,7 +16,11 @@ usage() {
     cat <<'EOF'
 Install clit from GitHub releases.
 
-Usage: install.sh [--version VERSION] [--install-dir DIR]
+Usage: install.sh [--reinstall] [--version VERSION] [--install-dir DIR]
+       install.sh --uninstall [--install-dir DIR]
+
+  --reinstall  Install even if the requested version is already present
+  --uninstall  Remove only the installer-managed binary and receipt
 
 Environment:
   CLIT_VERSION      Release version, with or without a leading "v" (default: latest)
@@ -31,6 +36,11 @@ die() {
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --uninstall|--reinstall)
+            [ "$action" = install ] || die "choose only one lifecycle option"
+            action=${1#--}
+            shift
+            ;;
         --version)
             [ "$#" -ge 2 ] || die "--version requires a value"
             version=$2
@@ -65,6 +75,70 @@ case "$install_dir" in
     \~/*) install_dir="$HOME/${install_dir#\~/}" ;;
 esac
 
+case "$install_dir" in
+    /*) ;;
+    *) install_dir="$PWD/$install_dir" ;;
+esac
+target="$install_dir/clit"
+receipt="$install_dir/.clit-install.sha256"
+
+brew_advice() {
+    die "Homebrew manages clit. Use brew upgrade clit or brew uninstall clit."
+}
+
+# Check the physical destination too, including a symlinked opt directory.
+physical=$(CDPATH='' cd -P "$install_dir" 2>/dev/null && pwd -P) || physical=$install_dir
+# A separate Homebrew installation should not prevent removing our own copy.
+active=
+if [ "$action" != uninstall ] || [ ! -f "$receipt" ]; then
+    active=$(command -v clit || true)
+    if command -v brew >/dev/null 2>&1 && brew list --formula clit >/dev/null 2>&1; then
+        brew_advice
+    fi
+fi
+for path in "$physical/clit" "$active"; do
+    case "$path" in
+        */Cellar/clit/*|*/opt/clit/bin/clit) brew_advice ;;
+    esac
+    if [ -L "$path" ]; then
+        case "$(readlink "$path")" in
+            */Cellar/clit/*|*/opt/clit/bin/clit) brew_advice ;;
+        esac
+    fi
+done
+
+binary_hash() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        result=$(sha256sum < "$1") || return 1
+    else
+        result=$(shasum -a 256 < "$1") || return 1
+    fi
+    printf '%s\n' "${result%% *}"
+}
+
+check_ownership() {
+    [ ! -L "$target" ] && [ ! -L "$receipt" ] || die "refusing symlink at $target or $receipt"
+    if [ -e "$target" ] || [ -e "$receipt" ]; then
+        [ -f "$target" ] && [ -f "$receipt" ] ||
+            die "unmanaged install or incomplete receipt at $target. For a legacy script install, move the old binary aside first."
+        digest=$(binary_hash "$target") || die "cannot hash $target"
+        [ -n "$digest" ] || die "empty checksum for $target"
+        printf '%s\n' "$digest" | cmp -s - "$receipt" ||
+            die "receipt mismatch. Leaving $target untouched"
+    fi
+}
+
+check_ownership
+if [ "$action" = uninstall ]; then
+    if [ -f "$target" ]; then
+        rm "$target" "$receipt"
+        printf 'Removed %s and its installer receipt. Profiles and sessions preserved.\n' "$target"
+    else
+        printf 'No installer-managed clit at %s\n' "$target"
+    fi
+    exit 0
+fi
+
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$os" in
     darwin|linux) ;;
@@ -93,6 +167,15 @@ case "$version" in
     ''|*[!0-9A-Za-z._-]*) die "invalid version: $version" ;;
 esac
 
+if [ "$action" = install ] && [ -x "$target" ] &&
+    [ -f "$data_dir/skills/clit/SKILL.md" ] &&
+    [ -f "$data_dir/skills/clit/agents/openai.yaml" ] &&
+    [ -d "$data_dir/docs" ] &&
+    current=$("$target" --version) && [ "$current" = "$version" ]; then
+    printf 'clit %s is already installed at %s\n' "$version" "$target"
+    exit 0
+fi
+
 tag="v$version"
 archive="clit_v${version}_${os}_${arch}.tar.gz"
 base_url="https://github.com/$repo/releases/download/$tag"
@@ -102,10 +185,11 @@ staged=
 cleanup() {
     rm -rf "$tmp"
     if [ -n "$staged" ]; then
-        rm -f "$staged"
+        rm -rf "$staged"
     fi
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 printf 'Downloading clit %s for %s/%s...\n' "$version" "$os" "$arch"
 curl -fsSL --proto '=https' --proto-redir '=https' "$base_url/$archive" -o "$tmp/$archive" ||
@@ -134,14 +218,15 @@ source_bin="$bundle/clit"
 
 printf 'Installing clit in %s...\n' "$install_dir"
 mkdir -p "$install_dir" || die "could not create $install_dir"
-staged="$install_dir/.clit.tmp.$$"
-cp "$source_bin" "$staged" || die "could not copy clit to $install_dir"
-chmod 0755 "$staged"
-mv -f "$staged" "$install_dir/clit" || die "could not install clit to $install_dir"
-staged=
-
-installed=$("$install_dir/clit" --version) || die "installed binary failed to run"
-[ "$installed" = "$version" ] || die "installed binary reported version $installed, expected $version"
+staged=$(mktemp -d "$install_dir/.clit.tmp.XXXXXX") || die "could not stage clit"
+cp "$source_bin" "$staged/clit" || die "could not copy clit to $install_dir"
+chmod 0755 "$staged/clit"
+installed=$("$staged/clit" --version) || die "staged binary failed to run"
+[ "$installed" = "$version" ] || die "staged binary reported version $installed, expected $version"
+binary_hash "$staged/clit" > "$staged/receipt" || die "could not create receipt"
+check_ownership
+mv -f "$staged/clit" "$target" || die "could not install clit to $install_dir"
+mv -f "$staged/receipt" "$receipt" || die "installed clit but could not save $receipt"
 
 printf 'Installing agent skill and docs in %s...\n' "$data_dir"
 for dir in skills/clit docs; do

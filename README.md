@@ -22,6 +22,20 @@ For Homebrew, check `brew list zeromask1337/tap/clit | grep '/SKILL.md$'`. The [
 
 Data commands return one JSON object. `watch`, `stats serve` and `stats backfill` stream JSON Lines.
 
+## Upgrade or uninstall
+
+For Homebrew installs, use `brew upgrade clit` or `brew uninstall clit`. The script checks for the Homebrew formula and Cellar links before installing.
+
+For script installs, stop each profile’s daemon with `clit --profile NAME daemon stop`, then rerun the install command. The script checks the staged executable’s `--version` before atomically replacing the binary. It skips a working copy of the requested version when the skill files and docs directory are present. Pass `--reinstall` to repeat the installation.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh -s -- --uninstall
+```
+
+For a custom directory, append `--install-dir "$HOME/bin"` with the original directory or set `CLIT_INSTALL_DIR` on the shell running the script. Uninstall removes only the matching executable and its adjacent `.clit-install.sha256` receipt. It leaves `~/.clit`, sessions, data files and the directory itself intact.
+
+The script refuses symlinks, missing or mismatched receipts, and unmarked binaries. Older script installs have no receipt. If you know you installed that copy yourself, move it aside before reinstalling, or remove that binary manually to uninstall. Leave package-managed copies to their package manager. Use a trusted install directory and run one installer at a time. An interruption between publishing the binary and receipt can require moving both aside after inspection.
+
 ## Quick setup
 
 ### Set up with a coding agent
