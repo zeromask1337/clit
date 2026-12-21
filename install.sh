@@ -197,6 +197,26 @@ curl -fsSL --proto '=https' --proto-redir '=https' "$base_url/$archive" -o "$tmp
 curl -fsSL --proto '=https' --proto-redir '=https' "$base_url/SHA256SUMS" -o "$tmp/SHA256SUMS" ||
     die "could not download SHA256SUMS"
 
+case "$version" in
+    1.0.0|1.0.1)
+        printf 'Warning: clit %s predates signing. Checking archive checksum only.\n' "$version" >&2
+        ;;
+    *)
+        command -v openssl >/dev/null 2>&1 || die "openssl is required for signature verification"
+        cat > "$tmp/release.pem" <<'PEM'
+-----BEGIN PUBLIC KEY-----
+PROVISION_RELEASE_KEY_BEFORE_MERGE
+-----END PUBLIC KEY-----
+PEM
+        curl -fsSL --proto '=https' --proto-redir '=https' "$base_url/SHA256SUMS.sig" -o "$tmp/SHA256SUMS.sig" ||
+            die "could not download SHA256SUMS.sig"
+        # Some OpenSSL versions ignore extra bytes after an RSA signature.
+        [ "$(wc -c < "$tmp/SHA256SUMS.sig")" -eq 384 ] || die "invalid RSA-3072 signature size"
+        openssl dgst -sha256 -verify "$tmp/release.pem" -signature "$tmp/SHA256SUMS.sig" "$tmp/SHA256SUMS" >/dev/null ||
+            die "SHA256SUMS signature verification failed"
+        ;;
+esac
+
 printf 'Verifying SHA-256 checksum...\n'
 expected=$(awk -v file="$archive" '$2 == file || $2 == ("*" file) { print tolower($1); exit }' "$tmp/SHA256SUMS")
 [ -n "$expected" ] || die "no checksum found for $archive"
