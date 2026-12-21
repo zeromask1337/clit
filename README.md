@@ -16,11 +16,11 @@ Or install the latest release for macOS or Linux (arm64 or amd64):
 curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh
 ```
 
-Pin a release with `sh -s -- --version 1.0.1`. The installer verifies the archive against `SHA256SUMS` and replaces `clit` in `~/.local/bin` by default (set `CLIT_INSTALL_DIR` for another directory). Except for unsigned releases 1.0.0 and 1.0.1, the installer requires `openssl` to verify the [signed checksum manifest](docs/release-signing.md).
+Pin a release with `sh -s -- --version 1.1.0`. The installer verifies the archive against `SHA256SUMS` and replaces `clit` in `~/.local/bin` by default (set `CLIT_INSTALL_DIR` for another directory). Except for unsigned releases 1.0.0 and 1.0.1, the installer requires `openssl` to verify the [signed checksum manifest](docs/release-signing.md).
 
 The installer also copies `skills/clit/` and `docs/` to `${XDG_DATA_HOME:-$HOME/.local/share}/clit/`. Changing the binary directory leaves these paths alone. Or download an archive from [GitHub Releases](https://github.com/zeromask1337/clit/releases).
 
-For Homebrew, check `brew list zeromask1337/tap/clit | grep '/SKILL.md$'`. The [1.0.1 tap formula](https://github.com/zeromask1337/homebrew-tap/blob/HEAD/Formula/clit.rb) installs only the binary. Shipping the same files under `$(brew --prefix zeromask1337/tap/clit)/share/clit/` requires a separate formula change in that repository.
+For Homebrew, look under `$(brew --prefix zeromask1337/tap/clit)/share/clit/` for `skills/clit/` and `docs/`. The [tap formula](https://github.com/zeromask1337/homebrew-tap/blob/HEAD/Formula/clit.rb) updates after a separate PR merges. The 1.0.1 formula installs only the binary. If your skill is missing, see [Quick setup](#quick-setup).
 
 Data commands return one JSON object. `watch`, `stats serve` and `stats backfill` stream JSON Lines.
 
@@ -132,4 +132,4 @@ go test -race ./...
 go vet ./...
 ```
 
-Tests run offline with synthetic Telegram RPC responses; no Telegram account is needed. Follow the [release signing instructions](docs/release-signing.md) and run `scripts/package.sh` to build release archives under `bin/release`.
+Tests run offline with synthetic Telegram RPC responses. No Telegram account is needed. See the [release guide](docs/release-signing.md) for unsigned rehearsals, signed releases and Homebrew updates.
