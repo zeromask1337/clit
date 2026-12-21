@@ -1,0 +1,42 @@
+class Clit < Formula
+  desc "Agent-first Telegram CLI for terminals and coding agents"
+  homepage "https://github.com/zeromask1337/clit"
+  version "%{version}"
+  license :cannot_represent
+
+  on_macos do
+    on_arm do
+      url "https://github.com/zeromask1337/clit/releases/download/v%{version}/clit_v%{version}_darwin_arm64.tar.gz"
+      sha256 "%{darwin_arm64}"
+    end
+
+    on_intel do
+      url "https://github.com/zeromask1337/clit/releases/download/v%{version}/clit_v%{version}_darwin_amd64.tar.gz"
+      sha256 "%{darwin_amd64}"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/zeromask1337/clit/releases/download/v%{version}/clit_v%{version}_linux_arm64.tar.gz"
+      sha256 "%{linux_arm64}"
+    end
+
+    on_intel do
+      url "https://github.com/zeromask1337/clit/releases/download/v%{version}/clit_v%{version}_linux_amd64.tar.gz"
+      sha256 "%{linux_amd64}"
+    end
+  end
+
+  def install
+    bin.install "clit"
+    (share/"clit").install "skills", "docs"
+  end
+
+  test do
+    assert_equal version.to_s, shell_output("#{bin}/clit --version").strip
+    assert_path_exists share/"clit/skills/clit/SKILL.md"
+    assert_path_exists share/"clit/skills/clit/agents/openai.yaml"
+    assert_path_exists share/"clit/docs/upgrade.md"
+  end
+end

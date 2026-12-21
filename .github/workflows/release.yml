@@ -1,5 +1,20 @@
 name: Release
 on:
+  pull_request:
+    branches: [master]
+    paths:
+      - '.github/workflows/**'
+      - '.github/releases/**'
+      - 'scripts/**'
+      - 'install.sh'
+      - '**.go'
+      - '!**_test.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'README.md'
+      - 'assets/**'
+      - 'skills/**'
+      - 'docs/**'
   workflow_dispatch:
     inputs:
       bump:
@@ -8,14 +23,25 @@ on:
         required: true
         default: patch
         options: [patch, minor, major]
+      dry_run:
+        description: Stage and smoke test only (uncheck to publish and propose the Homebrew update)
+        type: boolean
+        required: true
+        default: true
 
-concurrency: release
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.dry_run }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 
 jobs:
+  checks:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'zeromask1337/clit' && github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/ci.yml
+
   build:
-    if: github.repository == 'zeromask1337/clit' && github.ref == 'refs/heads/master'
+    if: github.event_name == 'pull_request' || (github.repository == 'zeromask1337/clit' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.plan.outputs.version }}
@@ -31,27 +57,31 @@ jobs:
       - name: Plan release
         id: plan
         env:
-          BUMP: ${{ inputs.bump }}
+          BUMP: ${{ inputs.bump || 'patch' }}
         run: |
           version=$(scripts/next-version.sh "$BUMP")
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Preparing v$version"
-      - name: Test
+          echo "Preparing v$version at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preview release notes and require them for publication
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          NOTES: .github/releases/v${{ steps.plan.outputs.version }}.md
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          go test ./...
-          scripts/test-version.sh
-          scripts/test-release-signing.sh
-          sh scripts/test-install.sh
-      - name: Build archives and test the Linux binary
+          if [[ -f "$NOTES" ]] && grep -Eq '^- .*[[:alnum:]]' "$NOTES"; then
+            cat "$NOTES" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$DRY_RUN" == true ]]; then
+            echo "::notice::Add release notes in $NOTES before publishing."
+          else
+            echo "::error::Add user-facing release notes as Markdown bullets in $NOTES via PR."
+            exit 1
+          fi
+      - name: Stage and smoke test archives
         env:
           CLIT_VERSION: ${{ steps.plan.outputs.version }}
-        run: |
-          scripts/package.sh --stage
-          cd "bin/staging/v$CLIT_VERSION"
-          name="clit_v${CLIT_VERSION}_linux_amd64"
-          tar -xzf "$name.tar.gz" -C "$RUNNER_TEMP" "$name/clit"
-          test "$("$RUNNER_TEMP/$name/clit" --version)" = "$CLIT_VERSION"
+        run: scripts/stage-release.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch'
         id: upload
         with:
           name: archives-${{ github.run_attempt }}
@@ -61,7 +91,10 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: build
+    needs: [checks, build]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'false' &&
+      github.repository == 'zeromask1337/clit' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -76,6 +109,7 @@ jobs:
           sparse-checkout: |
             /install.sh
             /scripts/package.sh
+            /.github/releases/v${{ needs.build.outputs.version }}.md
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
@@ -105,5 +139,12 @@ jobs:
             exit 1
           fi
           cd "bin/release/$tag"
-          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes "" \
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" \
+            --notes-file "$GITHUB_WORKSPACE/.github/releases/$tag.md" \
             --fail-on-no-commits ./*.tar.gz SHA256SUMS SHA256SUMS.sig
+
+  homebrew:
+    needs: [build, publish]
+    uses: ./.github/workflows/homebrew.yml
+    with:
+      tag: v${{ needs.build.outputs.version }}
