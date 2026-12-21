@@ -18,7 +18,8 @@ import (
 	"github.com/spf13/pflag"
 )
 
-const Version = "1.0.1"
+// Release builds set version with the Go linker's -X flag.
+var version = "dev"
 
 type options struct {
 	profile string
@@ -304,7 +305,7 @@ func Run(ctx context.Context, args []string, out io.Writer) int {
 		return 0
 	}
 	if op == "version" {
-		fmt.Fprintln(out, Version)
+		fmt.Fprintln(out, version)
 		return 0
 	}
 	p, err := local.Open(opt.profile)

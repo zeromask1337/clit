@@ -73,7 +73,7 @@ func TestOfflineCommands(t *testing.T) {
 		{"test start @ExampleBot", 1, "clit login"},
 		{"--profile ../bad status", 2, "profile name"},
 		{"daemon stop", 0, `"running":false`},
-		{"--version", 0, Version},
+		{"--version", 0, version},
 		{"--help", 0, "clit test startgroup"},
 	} {
 		t.Run(tc.args, func(t *testing.T) {

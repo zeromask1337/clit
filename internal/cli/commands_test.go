@@ -31,7 +31,7 @@ func TestCommandCatalogAndOfflinePreviews(t *testing.T) {
 		}
 		Flags map[string]any
 	}
-	if err := json.Unmarshal(out.Bytes(), &info); err != nil || !info.OK || info.Version != Version {
+	if err := json.Unmarshal(out.Bytes(), &info); err != nil || !info.OK || info.Version != version {
 		t.Fatal(err, out.String())
 	}
 	examples := map[string]string{

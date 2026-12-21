@@ -12,30 +12,50 @@ exception for a failed release. The installer and GitHub's latest redirect
 remain trust inputs. To prevent rollback to an unsigned release, use a reviewed
 installer and specify a known signed version with `--version`.
 
-## Activate before merging
+## Publish a release
 
-1. Have the release maintainer provision a dedicated RSA-3072 signing key on a
-   protected signing host. Keep the encrypted private PEM outside the checkout
-   with owner-only access and a separately protected backup. Restrict signing
-   to reviewed release code. Never expose the key to pull request builds.
-2. Export the public PEM with `openssl pkey -in "$CLIT_SIGNING_KEY" -pubout`,
-   where `CLIT_SIGNING_KEY` is the absolute private key path. Replace the entire
-   placeholder PEM block in `install.sh`. Have a second maintainer compare the
-   exported public key with the pin over an independent channel. Commit only
-   the public key.
-3. Run `scripts/test-release-signing.sh` for offline tests with disposable keys.
-   These tests substitute their own pin. Separately rehearse packaging with the
-   real pin and a fresh version on the protected host before publishing.
-   Merge the pinned installer before marking the first signed release latest.
+In GitHub Actions, open **Release**, select **Run workflow** on `master`,
+choose patch, minor or major and run it. That is the only manual step.
+Pushes and tags do not start a release. To dispatch the same workflow from
+the terminal, run, for example, `gh workflow run release.yml --ref master -f bump=minor`.
 
-## Package and verify
+The read-only build job increments the highest stable `vX.Y.Z` tag, runs the
+tests, stamps four binaries and checks the Linux executable's version.
+Ordinary source builds report `dev`.
 
-Bump the CLI version to match the new tag. From a clean reviewed checkout,
-set `CLIT_SIGNING_KEY` as above, export it and run `scripts/package.sh`.
-OpenSSL can prompt for the passphrase. Packaging checks the signature against
-the installer pin before moving files into `bin/release/vVERSION`. Only upload
-after a successful run. Include all four archives, `SHA256SUMS` and
-`SHA256SUMS.sig` together. Verify the staged downloads before publication.
+A separate runner downloads that build's archives and checksums. It hashes
+the four expected files again, compares the manifest byte for byte, signs it
+and verifies the signature against the public key in `install.sh`. It never
+runs the downloaded binaries. GitHub then publishes the archives, `SHA256SUMS`
+and `SHA256SUMS.sig` and tags the tested commit.
+
+## Signing configuration
+
+The `release` environment is restricted to the `master` branch. Only the
+signing step receives the encrypted RSA-3072 PEM in `CLIT_SIGNING_PEM` and
+the passphrase in `CLIT_SIGNING_PASSPHRASE`. Reuse this pair across releases.
+Keep a protected copy of the encrypted private key outside the checkout
+and store its passphrase separately. Commit only the public key.
+
+Review changes to the workflow, `scripts/package.sh` and `install.sh` before
+merging. Anyone who can change workflows on `master` can use the environment
+secrets. There is no separate deployment approval.
+
+## Verify locally
+
+Run `scripts/test-release-signing.sh` to test with a disposable key and a
+temporary installer. To rehearse the build without signing or publishing,
+run these commands from a checkout with the latest tags.
+
+```sh
+git fetch origin --tags
+CLIT_VERSION=$(scripts/next-version.sh minor) scripts/package.sh --stage
+```
+
+This writes unsigned files to `bin/staging/vVERSION`. For a local signed
+build on a trusted host, set `CLIT_SIGNING_KEY` to the absolute path of the
+private key and run the same command without `--stage`. OpenSSL prompts
+for the passphrase. The verified files go to `bin/release/vVERSION`.
 
 For manual verification, start with a trusted copy of `install.sh` and the
 downloaded assets in the same directory. Run from a shell with `set -e`.
@@ -49,7 +69,9 @@ shasum -a 256 -c SHA256SUMS
 
 ## Rotate the key
 
-Provision and review a new key as above. Before the first release with it,
+Generate a new encrypted RSA-3072 key pair and independently verify the
+public key exported with `openssl pkey -in "$CLIT_SIGNING_KEY" -pubout`.
+Before replacing the two environment secrets,
 update the installer to select the old pin only for an explicit list of
 previously signed versions and the new pin for everything else. Update the
 packager's PEM extraction to select only the new pin. Test both generations

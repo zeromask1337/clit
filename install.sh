@@ -205,7 +205,15 @@ case "$version" in
         command -v openssl >/dev/null 2>&1 || die "openssl is required for signature verification"
         cat > "$tmp/release.pem" <<'PEM'
 -----BEGIN PUBLIC KEY-----
-PROVISION_RELEASE_KEY_BEFORE_MERGE
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAkEqA4GESxfzU876RZHnC
+o/NIie4tiosY4ijwaweXzeOc7TBjOApWg42i3GAcIy5IEnMiYFbS+KS3FZM14+rT
+pzZmjbb2Doqf+wxzBueOTBHHKRc863MWVRiANP5himp55ltUmPs2C7see1+slL07
+Envq29sMIdGsh4xnV2egIOdKlIR+OePIARJ4KzuE99vM9bl3r0ms0i8fM/ka9ExE
+rzF9gfgLfPSDjEWulEGuh32vfDB8r80sy4199J6mV9XkjoqAZeOJ92Jvai4P2X/Y
+NLB4WuWtKP0jtGWUlbkxDzyQwldh2UkHBudYJBb67WYIYDaar04IOJAM2KsTSfTf
+cz1siIHdvZlOstOHauvlh0BIoqf3D6c/UkHz+tCzj+OO+4zd0Hke13QODZ1hC+6d
+4fnoGdckowpr6fskZAaiHIhQ8h2QJ+zE81MSoQtvI6/PTjbCiLEzOjxr3jl0VLlA
+dXi/Dxl4ALsrgXgTpqnJlclGAMgSAKFAqFRbTJDG+Dm9AgMBAAE=
 -----END PUBLIC KEY-----
 PEM
         curl -fsSL --proto '=https' --proto-redir '=https' "$base_url/SHA256SUMS.sig" -o "$tmp/SHA256SUMS.sig" ||

@@ -338,5 +338,5 @@ func catalog(f *pflag.FlagSet) any {
 			flags[v.Name] = map[string]string{"type": v.Value.Type(), "description": v.Usage}
 		}
 	})
-	return map[string]any{"ok": true, "version": Version, "commands": commands, "flags": flags}
+	return map[string]any{"ok": true, "version": version, "commands": commands, "flags": flags}
 }

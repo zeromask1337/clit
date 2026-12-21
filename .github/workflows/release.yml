@@ -1,0 +1,109 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the latest stable tag to increment
+        type: choice
+        required: true
+        default: patch
+        options: [patch, minor, major]
+
+concurrency: release
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'zeromask1337/clit' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Plan release
+        id: plan
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          version=$(scripts/next-version.sh "$BUMP")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Preparing v$version"
+      - name: Test
+        run: |
+          go test ./...
+          scripts/test-version.sh
+          scripts/test-release-signing.sh
+          sh scripts/test-install.sh
+      - name: Build archives and test the Linux binary
+        env:
+          CLIT_VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          scripts/package.sh --stage
+          cd "bin/staging/v$CLIT_VERSION"
+          name="clit_v${CLIT_VERSION}_linux_amd64"
+          tar -xzf "$name.tar.gz" -C "$RUNNER_TEMP" "$name/clit"
+          test "$("$RUNNER_TEMP/$name/clit" --version)" = "$CLIT_VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: archives-${{ github.run_attempt }}
+          path: bin/staging/v${{ steps.plan.outputs.version }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    env:
+      CLIT_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /install.sh
+            /scripts/package.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          path: bin/staging/v${{ needs.build.outputs.version }}
+          digest-mismatch: error
+      - name: Verify archives, sign checksums and verify the installer key
+        env:
+          CLIT_SIGNING_PEM: ${{ secrets.CLIT_SIGNING_PEM }}
+          CLIT_SIGNING_PASSPHRASE: ${{ secrets.CLIT_SIGNING_PASSPHRASE }}
+        run: |
+          : "${CLIT_SIGNING_PEM:?Missing signing key}" "${CLIT_SIGNING_PASSPHRASE:?Missing passphrase}"
+          umask 077
+          CLIT_SIGNING_KEY=$(mktemp "$RUNNER_TEMP/release.XXXXXXXX")
+          export CLIT_SIGNING_KEY
+          trap 'rm -f "$CLIT_SIGNING_KEY"' EXIT
+          printf '%s\n' "$CLIT_SIGNING_PEM" > "$CLIT_SIGNING_KEY"
+          unset CLIT_SIGNING_PEM
+          scripts/package.sh --sign
+      - name: Publish release and tag the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$CLIT_VERSION"
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$tag" <<< "$existing"; then
+            echo "Tag $tag already exists" >&2
+            exit 1
+          fi
+          cd "bin/release/$tag"
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes "" \
+            --fail-on-no-commits ./*.tar.gz SHA256SUMS SHA256SUMS.sig
