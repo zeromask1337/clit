@@ -1,0 +1,108 @@
+#!/bin/sh
+# Offline installer integration tests. Only use generated fixtures.
+set -eu
+cd "$(dirname "$0")/.."
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+export HOME="$root/home" TMPDIR="$root" PATH="$root/bin:/usr/bin:/bin"
+export XDG_DATA_HOME="$root/data" CLIT_INSTALL_DIR="$root/custom bin" CLIT_VERSION=1.2.3
+export fixture="$root/fixture"
+mkdir -p "$root/bin" "$HOME/.clit" "$XDG_DATA_HOME/clit/docs" "$fixture"
+echo session > "$HOME/.clit/session"
+echo mine > "$XDG_DATA_HOME/clit/docs/mine"
+
+cat > "$root/bin/curl" <<'STUB'
+#!/bin/sh
+set -eu
+echo download >> "$fixture/log"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        https://*/latest) echo https://github.com/example/releases/tag/v1.2.3; exit ;;
+        https://*) file=${1##*/} ;;
+        -o) output=$2; shift ;;
+    esac
+    shift
+done
+cp "$fixture/$file" "$output"
+STUB
+chmod +x "$root/bin/curl"
+
+release() (
+    cd "$fixture"
+    os=$(uname -s | tr '[:upper:]' '[:lower:]')
+    case "$(uname -m)" in
+        arm64|aarch64) arch=arm64 ;;
+        *) arch=amd64 ;;
+    esac
+    name="clit_v${1}_${os}_${arch}"
+    mkdir -p "$name"
+    # shellcheck disable=SC2016 # The fixture checks its own arguments.
+    printf '#!/bin/sh\n[ "$1" = --version ] || exit 1\n%s\n' "$2" > "$name/clit"
+    tar -czf "$name.tar.gz" "$name"
+    shasum -a 256 "$name.tar.gz" > SHA256SUMS
+)
+
+reason=
+reject() {
+    if sh install.sh "$@" > "$root/output" 2>&1; then
+        echo "unexpected success: $*" >&2
+        exit 1
+    fi
+    grep -q "$reason" "$root/output" || { cat "$root/output"; exit 1; }
+}
+
+bin="$CLIT_INSTALL_DIR/clit"
+receipt="$CLIT_INSTALL_DIR/.clit-install.sha256"
+release 1.2.3 'echo 1.2.3'
+sh install.sh
+echo unrelated > "$CLIT_INSTALL_DIR/other"
+rm "$fixture/log"
+sh install.sh
+[ ! -e "$fixture/log" ]
+CLIT_VERSION='' sh install.sh
+[ "$(cat "$fixture/log")" = download ]
+sh install.sh --reinstall
+[ "$(wc -l < "$fixture/log")" -eq 3 ]
+
+release 2 'exit 1'
+reason='failed to run' reject --version 2
+release 2 'echo 20'
+reason='reported version' reject --version 2
+[ "$("$bin" --version)" = 1.2.3 ]
+release 2 'echo 2'
+sh install.sh --version v2
+[ "$("$bin" --version)" = 2 ]
+
+cp "$bin" "$root/original"
+echo changed >> "$bin"
+reason='receipt mismatch' reject --uninstall
+reason='receipt mismatch' reject
+cp "$root/original" "$bin"
+sh install.sh --uninstall
+sh install.sh --uninstall
+[ ! -e "$bin" ] && [ ! -e "$receipt" ] || exit 1
+[ "$(cat "$HOME/.clit/session")" = session ]
+[ "$(cat "$XDG_DATA_HOME/clit/docs/mine")" = mine ]
+[ "$(cat "$CLIT_INSTALL_DIR/other")" = unrelated ]
+
+legacy="$HOME/.local/bin"
+mkdir -p "$legacy"
+cp "$root/original" "$legacy/clit"
+reason=legacy reject --install-dir "$legacy"
+reason=legacy reject --install-dir "$legacy" --uninstall
+ln -s "$legacy/clit" "$bin"
+reason=symlink reject --uninstall
+rm "$bin"
+ln -s "$legacy/clit" "$receipt"
+reason=symlink reject
+rm "$receipt"
+[ "$("$legacy/clit" --version)" = 2 ]
+ln -s ../Cellar/clit/2/bin/clit "$bin"
+reason='brew upgrade clit' reject --uninstall
+[ -L "$bin" ]
+rm "$bin"
+printf '#!/bin/sh\nexit 0\n' > "$root/bin/brew"
+chmod +x "$root/bin/brew"
+reason='brew upgrade clit' reject
+[ ! -e "$bin" ]
+echo 'Installer tests passed'
