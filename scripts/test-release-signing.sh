@@ -13,7 +13,10 @@ export PATH="$work/stubs:/usr/bin:/bin" XDG_DATA_HOME="$work/data" HOME="$work" 
 export CLIT_SIGNING_KEY="$work/key" CLIT_INSTALL_DIR="$work/dest"
 cat > stubs/go <<'EOF'
 #!/bin/sh
-if [ "$1" = run ]; then echo "$CLIT_VERSION"; exit; fi
+case " $* " in
+    *" -X clit/internal/cli.version=$CLIT_VERSION "*) ;;
+    *) exit 1 ;;
+esac
 while [ "$1" != -o ]; do shift; done
 printf '#!/bin/sh\necho "%s"\n' "$CLIT_VERSION" > "$2"
 EOF
@@ -64,4 +67,26 @@ reject 'invalid RSA-3072 signature size'
 mv good.sig "$sums.sig"
 printf '\n' >> "$sums"
 reject 'signature verification failed'
+
+# The CI build has no credentials. The signing job has no compiler.
+CLIT_VERSION=1.0.3
+CLIT_SIGNING_KEY='' sh scripts/package.sh --stage
+staged=bin/staging/v$CLIT_VERSION
+signed=bin/release/v$CLIT_VERSION
+[ ! -e "$staged/SHA256SUMS.sig" ] && [ ! -e "$signed" ] || exit 1
+printf '#!/bin/sh\nexit 1\n' > stubs/go
+export CLIT_SIGNING_PASSPHRASE=fixture
+openssl pkey -in "$work/key" -aes256 -passout env:CLIT_SIGNING_PASSPHRASE -out encrypted.pem
+CLIT_SIGNING_KEY="$work/encrypted.pem"
+archive="$staged/clit_v${CLIT_VERSION}_linux_amd64.tar.gz"
+cp "$archive" original.tar.gz
+printf x >> "$archive"
+if sh scripts/package.sh --sign > log 2>&1; then exit 1; fi
+[ ! -e "$signed/SHA256SUMS.sig" ]
+mv original.tar.gz "$archive"
+if CLIT_SIGNING_PASSPHRASE=wrong sh scripts/package.sh --sign > log 2>&1; then exit 1; fi
+[ ! -e "$signed/SHA256SUMS.sig" ]
+sh scripts/package.sh --sign
+cmp "$staged/SHA256SUMS" "$signed/SHA256SUMS"
+install_fixture
 echo 'Release signing tests passed'
