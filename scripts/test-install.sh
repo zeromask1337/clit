@@ -28,6 +28,7 @@ STUB
 chmod +x "$root/bin/curl"
 
 release() (
+    project=$PWD
     cd "$fixture"
     os=$(uname -s | tr '[:upper:]' '[:lower:]')
     case "$(uname -m)" in
@@ -36,6 +37,8 @@ release() (
     esac
     name="clit_v${1}_${os}_${arch}"
     mkdir -p "$name"
+    cp -R "$project/skills" "$project/docs" "$name/"
+    if [ "${3:-}" = incomplete ]; then rm "$name/skills/clit/SKILL.md"; fi
     # shellcheck disable=SC2016 # The fixture checks its own arguments.
     printf '#!/bin/sh\n[ "$1" = --version ] || exit 1\n%s\n' "$2" > "$name/clit"
     tar -czf "$name.tar.gz" "$name"
@@ -54,7 +57,25 @@ reject() {
 bin="$CLIT_INSTALL_DIR/clit"
 receipt="$CLIT_INSTALL_DIR/.clit-install.sha256"
 release 1.2.3 'echo 1.2.3'
+(
+    unset CLIT_INSTALL_DIR XDG_DATA_HOME
+    sh install.sh > "$root/output"
+    test -x "$HOME/.local/bin/clit"
+    diff -r skills/clit "$HOME/.local/share/clit/skills/clit"
+    diff -r docs "$HOME/.local/share/clit/docs"
+    for hint in 'export PATH=' 'clit login' 'clit --help' 'skills/clit/SKILL.md'; do
+        grep -Fq "$hint" "$root/output"
+    done
+    sh install.sh --uninstall
+)
+
+PATH="$CLIT_INSTALL_DIR:$PATH" sh install.sh > "$root/output"
+if grep -q 'export PATH=' "$root/output"; then exit 1; fi
+diff -r skills/clit "$XDG_DATA_HOME/clit/skills/clit"
+cmp docs/account.md "$XDG_DATA_HOME/clit/docs/account.md"
+rm "$XDG_DATA_HOME/clit/skills/clit/SKILL.md"
 sh install.sh
+diff -r skills/clit "$XDG_DATA_HOME/clit/skills/clit"
 echo unrelated > "$CLIT_INSTALL_DIR/other"
 rm "$fixture/log"
 sh install.sh
@@ -64,6 +85,9 @@ CLIT_VERSION='' sh install.sh
 sh install.sh --reinstall
 [ "$(wc -l < "$fixture/log")" -eq 3 ]
 
+release 2 'echo 2' incomplete
+reason='archive did not contain the clit skill' reject --version 2
+[ "$("$bin" --version)" = 1.2.3 ]
 release 2 'exit 1'
 reason='failed to run' reject --version 2
 release 2 'echo 20'
