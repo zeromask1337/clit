@@ -16,16 +16,59 @@ Or install the latest release for macOS or Linux (arm64 or amd64):
 curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh
 ```
 
-Pin a release with `sh -s -- --version 1.0.1`. The installer verifies the archive against `SHA256SUMS` and replaces `clit` in `~/.local/bin` by default (set `CLIT_INSTALL_DIR` for another directory). For all versions except unsigned 1.0.0 and 1.0.1, the installer requires `openssl` to verify the [signed checksum manifest](docs/release-signing.md). Or download an archive from [GitHub Releases](https://github.com/zeromask1337/clit/releases).
+Pin a release with `sh -s -- --version 1.0.1`. The installer verifies the archive against `SHA256SUMS` and replaces `clit` in `~/.local/bin` by default (set `CLIT_INSTALL_DIR` for another directory). Except for unsigned releases 1.0.0 and 1.0.1, the installer requires `openssl` to verify the [signed checksum manifest](docs/release-signing.md).
+
+The installer also copies `skills/clit/` and `docs/` to `${XDG_DATA_HOME:-$HOME/.local/share}/clit/`. Changing the binary directory leaves these paths alone. Or download an archive from [GitHub Releases](https://github.com/zeromask1337/clit/releases).
+
+For Homebrew, check `brew list zeromask1337/tap/clit | grep '/SKILL.md$'`. The [1.0.1 tap formula](https://github.com/zeromask1337/homebrew-tap/blob/HEAD/Formula/clit.rb) installs only the binary. Shipping the same files under `$(brew --prefix zeromask1337/tap/clit)/share/clit/` requires a separate formula change in that repository.
 
 Data commands return one JSON object. `watch`, `stats serve` and `stats backfill` stream JSON Lines.
 
+## Upgrade or uninstall
+
+For Homebrew installs, use `brew upgrade clit` or `brew uninstall clit`. The script checks for the Homebrew formula and Cellar links before installing.
+
+For script installs, stop each profile’s daemon with `clit --profile NAME daemon stop`, then rerun the install command. The script checks the staged executable’s `--version` before atomically replacing the binary. It skips a working copy of the requested version when the skill files and docs directory are present. Pass `--reinstall` to repeat the installation.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh -s -- --uninstall
+```
+
+For a custom directory, append `--install-dir "$HOME/bin"` with the original directory or set `CLIT_INSTALL_DIR` on the shell running the script. Uninstall removes only the matching executable and its adjacent `.clit-install.sha256` receipt. It leaves `~/.clit`, sessions, data files and the directory itself intact.
+
+The script refuses symlinks, missing or mismatched receipts, and unmarked binaries. Older script installs have no receipt. If you know you installed that copy yourself, move it aside before reinstalling, or remove that binary manually to uninstall. Leave package-managed copies to their package manager. Use a trusted install directory and run one installer at a time. An interruption between publishing the binary and receipt can require moving both aside after inspection.
+
 ## Quick setup
 
-Copy this prompt into a coding agent working in this repo:
+### Set up with a coding agent
+
+Copy this prompt into your agent. Keep a private terminal open for sign-in.
 
 ```text
-Set up clit: install it with Homebrew or the release installer, then run `clit --help`. Run `clit login` and let me enter my own Telegram API ID and hash from https://my.telegram.org/apps and complete QR or phone login interactively. Never ask for or log API credentials, login codes, or session files. After login, verify with `clit status` and `clit me`.
+Set up zeromask1337/clit for my Telegram account using a released binary.
+Do not build from source. Try Homebrew first:
+brew install zeromask1337/tap/clit
+
+If Homebrew is unavailable or installation fails, run:
+curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh
+Apply the printed PATH instruction if needed. Check command -v clit,
+clit --version and clit --help before continuing.
+
+Find skills/clit/SKILL.md under $(brew --prefix zeromask1337/tap/clit)/share/clit
+for Homebrew or ${XDG_DATA_HOME:-$HOME/.local/share}/clit for the installer.
+If missing, fetch SKILL.md and agents/openai.yaml from
+https://raw.githubusercontent.com/zeromask1337/clit/v<version>/skills/clit/
+using the installed version. Preserve the directory structure. Load the skill
+directly or copy the clit skill folder into your user skills directory
+without overwriting local edits. Tell me where it is.
+
+Check clit status. If login is needed, pause and tell me to run clit login
+myself in a private, unrecorded terminal outside this chat. I'll get my API
+ID and hash at https://my.telegram.org/apps and complete QR or phone login.
+Never run or observe login, request or log credentials, phone numbers, QR
+images, codes or passwords, or inspect session files. Wait for me to say
+I'm done. Verify with clit status and clit me. Report only whether setup
+worked, without account details. Do not read chats or send messages.
 ```
 
 Or manually:
@@ -89,4 +132,4 @@ go test -race ./...
 go vet ./...
 ```
 
-Tests run offline with synthetic Telegram RPC responses; no Telegram account is needed. Follow the [release signing instructions](docs/release-signing.md) and `scripts/package.sh` builds release archives under `bin/release`.
+Tests run offline with synthetic Telegram RPC responses; no Telegram account is needed. Follow the [release signing instructions](docs/release-signing.md) and run `scripts/package.sh` to build release archives under `bin/release`.
