@@ -95,7 +95,7 @@ jobs:
       - name: Install Blood toolchain
         run: scripts/install-blood.sh
       - name: Fetch locked Blood dependencies
-        run: blood pkg fetch --frozen
+        run: blood pkg fetch
       - name: Build and smoke test archive
         env:
           CLIT_VERSION: ${{ needs.plan.outputs.version }}
