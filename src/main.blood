@@ -1,0 +1,150 @@
+namespace clit
+
+priv struct Problem {
+    message: str
+    code: u8 = 2
+}
+
+priv fn usage(move message: str) -> Problem {
+    Problem { message }
+}
+
+priv fn operational(move message: str) -> Problem {
+    Problem { message, code: 1 }
+}
+
+priv fn help_text(name: str) -> str {
+    if name.is_empty() { return OVERVIEW }
+    let out = "$HEADING\n"
+    for key in names() {
+        if key == name || key.starts_with("$name ") {
+            out.push(detail(key))
+            for flag in signature(key).split("|")[1].split(" ") {
+                out.push("  --$flag")
+                for i in flag.len()..12 { out.push(" ") }
+                out.push(" ${description(flag)}\n")
+            }
+        }
+    }
+    out.push(FOOTER)
+    out
+}
+
+priv fn output(s: str) needs { std.sys.Stdio } fails { Problem } {
+    std.sys.Stdio.write_out(s) catch { _ => fail operational("cannot write output") }
+}
+
+priv fn run(args: Vec<str>) -> u8
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock,
+            std.sys.Poll, std.sys.Net, std.sys.ProcSys, std.sys.Random, std.sys.Tty,
+            std.sys.Signals, std.os.Libc, Posix, http.Client } fails { Problem } {
+    // Hidden detached daemon entrypoint: `clit __daemon <profile>`
+    if args.len() == 2 && args[0] == "__daemon" {
+        let profile = args[1].clone()
+        let dir = profile_dir(profile)?
+        return daemon_child(dir, profile)
+    }
+
+    let r = parse(args)?
+    match r.name {
+        "help" => { output(help_text(r.target))?; return 0 },
+        "version" => { output("$VERSION\n")?; return 0 },
+        "commands" => { output(std.text.replace(CATALOG, "\"version\":\"dev\"", "\"version\":\"$VERSION\""))?; return 0 },
+        _ => ()
+    }
+
+    let profile = r.flags.get("profile") ?? env("CLIT_PROFILE")?
+    if profile.is_empty() { profile = "default" }
+    let dir = profile_dir(profile)?
+
+    if r.name == "login" {
+        return run_login(dir, profile, r.on("phone"), r.on("cli-qr"), r.on("test-app"))?
+    }
+    if r.name == "status" || r.name == "daemon status" {
+        output(status(dir, profile)?)?
+        return 0
+    }
+    if r.name == "daemon start" {
+        daemon_start(dir, profile)?
+        output(status(dir, profile)?)?
+        return 0
+    }
+    if r.name == "daemon stop" {
+        daemon_stop(dir, profile)?
+        output(status(dir, profile)?)?
+        return 0
+    }
+    if r.name == "daemon run" {
+        daemon_serve(dir, profile, false)?
+        return 0
+    }
+
+    let stats = r.name.starts_with("stats ")
+    if stats && !r.on("dry-run") {
+        return run_stats_command(r, dir, profile)?
+    }
+    let stats_text = if stats { stats_preview(r)? } else { "" }
+    if !stats {
+        prepare(mut r)?
+        validate(mut r)?
+    }
+    if r.on("dry-run") {
+        let preview = if stats { move stats_text } else { preview(r, profile) }
+        output("{\"ok\":true,\"preview\":${std.json.encode(preview)},\"ms\":0}\n")?
+        return 0
+    }
+    if r.name == "logout" {
+        if running(dir)? {
+            let fd = connect(dir, profile)?
+            defer std.sys.Net.close_quiet(move fd)
+            let code = exchange(fd, r)?
+            if code == 0 { wait_daemon_stopped(dir, profile)? }
+            return code
+        }
+        output(run_offline_logout(dir, profile)?)?
+        return 0
+    }
+
+    let fd = connect(dir, profile)?
+    defer std.sys.Net.close_quiet(move fd)
+    exchange(fd, r)?
+}
+
+priv fn env(key: str) -> str needs { std.sys.Env } fails { Problem } {
+    let value = std.sys.Env.var_strict(key) catch { _ => fail usage("invalid UTF-8 in $key") }
+    value ?? ""
+}
+
+priv fn arguments() -> Vec<str> needs { std.sys.Env } fails { Problem } {
+    let args: Vec<str> = []
+    for arg in std.os.args_bytes() {
+        let s = arg.to_str() catch { _ => fail usage("arguments must be valid UTF-8") }
+        args.push(move s)
+    }
+    args
+}
+
+pub fn main() -> u8 {
+    provide { http.Client.Host, std.os.Libc, std.sys.ProcSys, Posix } {
+        try { run(arguments()?)? } catch {
+            Problem { message, code } => {
+                std.sys.Stdio.write_out("{\"ok\":false,\"error\":${std.json.encode(message)}}\n") catch { std.sys.IoError { .. } => return 1 }
+                code
+            }
+        }
+    }
+}
+
+test "metadata" {
+    assert names().len() > 100
+    assert help_text("send").contains("clit send CHAT")
+    assert flag_type("stdin") == "bool"
+    assert flag_type("cli-qr") == "bool"
+    assert help_text("login").contains("--cli-qr")
+    assert help_text("login").contains("browser by default")
+    let r = parse(["login", "--cli-qr"])?
+    assert r.name == "login"
+    assert r.on("cli-qr")
+    let c = std.json.Cursor.new(CATALOG)
+    assert c.field("flags")?.field("cli-qr")?.field("type")?.as_str()? == "bool"
+}

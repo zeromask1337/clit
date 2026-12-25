@@ -1,0 +1,495 @@
+namespace clit
+
+// Account persistence, interactive Phone/QR/2FA-SRP login, and safe allowlisted logout.
+
+pub struct AccountConfig {
+    app_id: i32 = 0i32
+    app_hash: str = ""
+    user_id: i64 = 0
+}
+
+priv const TEST_APP_ID: i32 = 17349i32
+
+priv fn load_account(dir: str, profile: str) -> AccountConfig needs { std.sys.Fs } fails { Problem } {
+    if !private_dir(dir, profile)? { fail operational(NO_LOGIN.clone()) }
+    let text = std.sys.Fs.read_text("$dir/account.json") catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail operational(NO_LOGIN.clone()),
+        _ => fail operational("invalid account configuration")
+    }
+    let source = std.json.Cursor.new(text)
+    let .Some(c) = (source.next_doc() catch { _ => fail operational("invalid account configuration") }) else {
+        fail operational("invalid account configuration")
+    }
+    let id = (c.field("user_id") catch { _ => fail operational("invalid account configuration") }).as_i64() catch {
+        _ => fail operational("invalid account configuration")
+    }
+    let app = (c.field("app_id") catch { _ => fail operational("invalid account configuration") }).as_i64() catch {
+        _ => fail operational("invalid account configuration")
+    }
+    let hash = (c.field("app_hash") catch { _ => fail operational("invalid account configuration") }).as_str() catch {
+        _ => fail operational("invalid account configuration")
+    }
+    if id <= 0 || app <= 0 || hash.is_empty() || !source.at_end() {
+        fail operational("invalid account configuration")
+    }
+    AccountConfig { app_id: app.to_i32(), app_hash: move hash, user_id: id }
+}
+
+priv fn save_account(dir: str, a: AccountConfig) needs { std.sys.Fs, Posix } fails { Problem } {
+    let body = "{\"app_id\":${a.app_id},\"app_hash\":${std.json.encode(a.app_hash)},\"user_id\":${a.user_id}}\n"
+    let b = std.bytes.of_str(body)
+    let path = "$dir/account.json"
+    std.sys.Fs.write_atomic(path, b.view_of()) catch { _ => fail operational("cannot save account configuration") }
+    posix_chmod(path, 0o600u32)?
+}
+
+priv fn check_logout_files(dir: str, profile: str) -> bool needs { std.sys.Fs } fails { Problem } {
+    if !private_dir(dir, profile)? { fail operational(NO_LOGIN.clone()) }
+    let has_session = false
+    for name in ["lock", "clit.sock", "session.json", "updates.json", "account.json"] {
+        let full = "$dir/$name"
+        let fi = std.sys.Fs.lstat(full) catch {
+            std.sys.IoError { kind: .NotFound, .. } => {
+                if name == "account.json" { fail operational(NO_LOGIN.clone()) }
+                continue
+            },
+            _ => fail operational("cannot check local profile files")
+        }
+        let is_sock = name == "clit.sock"
+        let kind_ok = if is_sock { (fi.mode & 0o170000u16) == 0o140000u16 } else { fi.kind is .File }
+        if fi.nlink != 1 || (fi.mode & 0o077u16) != 0u16 || !kind_ok {
+            fail operational("refusing logout with unsafe profile file $name")
+        }
+        if (name == "account.json" && fi.len > 65536) || (name == "session.json" && fi.len > 4 * 1024 * 1024) {
+            fail operational("oversized profile file $name")
+        }
+        if name == "session.json" && fi.len > 0 { has_session = true }
+    }
+    has_session
+}
+
+priv fn clear_logout_files(dir: str, profile: str, expected: AccountConfig)
+    needs { std.sys.Fs, std.os.Libc } fails { Problem } {
+    let _ = check_logout_files(dir, profile)?
+    let cur = load_account(dir, profile)?
+    if cur.app_id != expected.app_id || cur.app_hash != expected.app_hash || cur.user_id != expected.user_id {
+        fail operational("profile changed during logout, local cleanup skipped")
+    }
+    for name in ["clit.sock", "session.json", "updates.json", "account.json"] {
+        posix_unlink("$dir/$name") catch {
+            _ => fail operational("could not finish logout cleanup of $name")
+        }
+    }
+}
+
+priv fn is_stale_session_error(p: Problem) -> bool {
+    if rpc_error_from_problem(p) is .Some(e) {
+        return e.kind is "AUTH_KEY_UNREGISTERED" | "SESSION_EXPIRED" | "SESSION_REVOKED" | "USER_DEACTIVATED"
+    }
+    false
+}
+
+priv fn perform_srp_auth(mut conn: MtConn, password: str, timeout_ns: u64) -> TlObj
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let wp = TlWriter.new()
+    wp.u32(FN_ACCOUNT_GET_PASSWORD)
+    let pwd = conn.invoke(wp.buf.view_of(), timeout_ns)?
+    let srp_id = pwd.i64("srp_id")
+    let srp_b = pwd.bytes("srp_B")
+    let algo = pwd.obj("current_algo")
+    if algo.cid != CT_PASSWORD_KDF_ALGO_SHA256_SHA256_PBKDF2_HMACSHA512ITER100000_SHA256_MOD_POW &&
+       algo.bytes("p").len() != 256 {
+        fail operational("unsupported Telegram 2FA SRP algorithm")
+    }
+    let salt1 = algo.bytes("salt1")
+    let salt2 = algo.bytes("salt2")
+    let g = algo.i32("g").to_u32()
+    let p_bytes = algo.bytes("p")
+    let a_rand = std.sys.Random.bytes(256) catch { _ => fail operational("random source failed") }
+    let pw_bytes = std.bytes.of_str(password)
+    let (a_pub, m1) = compute_srp(
+        pw_bytes.view_of(), salt1.view_of(), salt2.view_of(),
+        g, p_bytes.view_of(), srp_b.view_of(), a_rand.view_of()
+    )?
+    let wc = TlWriter.new()
+    wc.u32(FN_AUTH_CHECK_PASSWORD)
+    wc.u32(CT_INPUT_CHECK_PASSWORD_SRP)
+    wc.i64(srp_id)
+    wc.bytes(a_pub.view_of())
+    wc.bytes(m1.view_of())
+    conn.invoke(wc.buf.view_of(), timeout_ns)?
+}
+
+priv fn prompt_secret(label: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { Problem } {
+    let raw = std.sys.Tty.prompt_no_echo("$label (hidden) ", 512) catch {
+        _ => fail operational("login requires an interactive terminal")
+    }
+    let s = raw.view_of().to_str() catch { _ => fail operational("invalid UTF-8 input") }
+    if s.is_empty() { fail operational("empty input") }
+    s
+}
+
+priv fn auth_user_id(auth_obj: TlObj) -> i64 fails { Problem } {
+    if auth_obj.cid == CT_AUTH_AUTHORIZATION_SIGN_UP_REQUIRED {
+        fail operational("an existing Telegram account is required")
+    }
+    let u = auth_obj.obj("user")
+    let id = u.i64("id")
+    if id <= 0 { fail operational("Telegram login did not return a user ID") }
+    id
+}
+
+priv fn write_private_file(path: str, content: str)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Random, Posix } fails { Problem } {
+    let data = std.bytes.of_str(content)
+    let parent = std.path.parent(path) catch { _ => "." }
+    let tok = random_base32_token()?
+    let tmp = "$parent/.qr-$tok.tmp"
+    let fd = posix_open_fd(tmp, std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY, 0o600u32) catch {
+        _ => fail operational("cannot write QR login page")
+    }
+    let w_res: Result<(), Problem> = try {
+        let n = fd.pwrite(data.view_of(), 0) catch { _ => fail operational("cannot write QR login page") }
+        if n != data.len() { fail operational("cannot write QR login page") }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if w_res is .Err(e) {
+        let _ = try posix_unlink(tmp)
+        fail e
+    }
+    std.sys.Fs.rename(tmp, path) catch {
+        _ => {
+            let _ = try posix_unlink(tmp)
+            fail operational("cannot write QR login page")
+        }
+    }
+}
+
+priv fn open_in_browser(path: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let is_macos: Option<std.sys.Stat> = try std.sys.Fs.stat("/System/Library/CoreServices/SystemVersion.plist")
+    if is_macos.is_some() {
+        let cmd = std.sys.command("/usr/bin/open")
+        std.sys.arg(mut cmd, path.clone())
+        let res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        return res.is_some()
+    }
+    let display = (std.sys.Env.var_strict("DISPLAY") catch { _ => .None }) ?? ""
+    let wayland = (std.sys.Env.var_strict("WAYLAND_DISPLAY") catch { _ => .None }) ?? ""
+    if display.is_empty() && wayland.is_empty() { return false }
+    let cmd = std.sys.command("xdg-open")
+    std.sys.arg(mut cmd, path.clone())
+    let res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    res.is_some()
+}
+
+priv fn close_sigs_opt(move s: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+    match move s {
+        .Some(sw) => { let _ = try std.sys.SignalWatcher.close(move sw) },
+        .None => ()
+    }
+}
+
+priv fn run_login(dir: str, profile: str, phone_mode: bool, cli_qr: bool, test_app: bool) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.sys.Random,
+            std.sys.Net, std.sys.Process, std.sys.Signals, std.os.Libc, Posix } fails { Problem } {
+    if phone_mode && cli_qr {
+        fail usage("--cli-qr cannot be used with --phone")
+    }
+    if Posix.isatty(0i32) == 0i32 {
+        fail operational("login requires an interactive terminal")
+    }
+    let lock_fd = lock_profile(dir, profile)?
+    defer std.sys.Fs.close_quiet(move lock_fd)
+
+    std.sys.Stdio.eprintln("App credentials and the Telegram session will be saved locally in $dir")
+
+    let acc_opt: Option<AccountConfig> = try load_account(dir, profile)
+    let acc = match acc_opt {
+        .Some(existing) => {
+            if test_app && existing.app_id != TEST_APP_ID {
+                fail operational("profile \"$profile\" already uses a different Telegram app, choose a new --profile for --test-app")
+            }
+            existing
+        },
+        .None => {
+            if test_app {
+                fail operational("provide your own TG_API_ID and TG_API_HASH from my.telegram.org/apps")
+            }
+            let id_s = env("TG_API_ID")?
+            let hash_s = env("TG_API_HASH")?
+            if id_s.is_empty() || hash_s.is_empty() {
+                std.sys.Stdio.eprintln("Use your API development credentials from my.telegram.org/apps.")
+            }
+            if id_s.is_empty() { id_s = prompt_secret("API ID")? }
+            let app_id = std.num.parse_i64(id_s.trim()) catch { _ => fail operational("invalid API ID") }
+            if app_id <= 0 || app_id > 2147483647 { fail operational("invalid API ID") }
+            if hash_s.is_empty() { hash_s = prompt_secret("API hash")? }
+            hash_s = hash_s.trim()
+            if hash_s.is_empty() { fail operational("empty API hash") }
+            AccountConfig { app_id: app_id.to_i32(), app_hash: move hash_s, user_id: 0 }
+        }
+    }
+
+    let sess_path = "$dir/session.json"
+    let sess = (load_session_file(sess_path) catch { _ => .None }) ?? SessionData {}
+    let conn = MtConn.connect(
+        sess.dc, sess.addr, acc.app_id, sess.auth_key, sess.auth_key_id,
+        sess.salt, sess.time_offset, false, 25_000_000_000
+    )?
+    defer MtConn.close(move conn)
+
+    let uid: i64 = 0
+    if phone_mode {
+        let phone = prompt_secret("Phone including country code")?
+        let sent = loop {
+            let w = TlWriter.new()
+            w.u32(FN_AUTH_SEND_CODE)
+            w.str(phone)
+            w.i32(acc.app_id)
+            w.str(acc.app_hash)
+            w.u32(CT_CODE_SETTINGS)
+            w.u32(0u32) // flags = 0
+            let res: Result<TlObj, Problem> = try conn.invoke(w.buf.view_of(), 30_000_000_000)
+            match res {
+                .Ok(obj) => break obj,
+                .Err(p) => {
+                    if rpc_error_from_problem(p) is .Some(e) {
+                        if (e.kind is "PHONE_MIGRATE" | "NETWORK_MIGRATE" | "USER_MIGRATE") && e.arg > 0 {
+                            let new_dc = e.arg.to_i32()
+                            let .Some((_, _, new_addr)) = dc_ipv4(new_dc, false) else { fail operational("unknown DC $new_dc") }
+                            let new_conn = MtConn.connect(new_dc, new_addr, acc.app_id, [], [], 0, 0, false, 25_000_000_000)?
+                            let old = std.mem.replace(mut conn, move new_conn)
+                            MtConn.close(move old)
+                            sess.dc = new_dc
+                            sess.addr = move new_addr
+                            continue
+                        }
+                    }
+                    fail p
+                }
+            }
+        }
+        let code_hash = sent.str("phone_code_hash")
+        let code = prompt_secret("Telegram login code")?
+        let ws = TlWriter.new()
+        ws.u32(FN_AUTH_SIGN_IN)
+        ws.u32(1u32) // flags: bit 0 = phone_code
+        ws.str(phone)
+        ws.str(code_hash)
+        ws.str(code)
+        let sign_res: Result<TlObj, Problem> = try conn.invoke(ws.buf.view_of(), 30_000_000_000)
+        let auth_obj = match sign_res {
+            .Ok(obj) => obj,
+            .Err(p) => {
+                if rpc_error_from_problem(p) is .Some(e) {
+                    if e.kind == "SESSION_PASSWORD_NEEDED" {
+                        let pw = prompt_secret("Two-step verification password")?
+                        perform_srp_auth(mut conn, pw, 30_000_000_000)?
+                    } else { fail p }
+                } else { fail p }
+            }
+        }
+        uid = auth_user_id(auth_obj)?
+    } else {
+        // QR login flow (browser by default, --cli-qr for terminal art)
+        std.sys.Stdio.eprintln("Telegram → Settings → Devices → Link Desktop Device")
+        let qr_path = "$dir/qr-login.html"
+        defer { let _ = try posix_unlink(qr_path) }
+        let use_cli_qr = cli_qr
+        let browser_opened = false
+        let sigs: Option<std.sys.SignalWatcher> = try std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])
+        defer close_sigs_opt(move sigs)
+        let last_url = ""
+        let deadline = std.sys.Clock.now() + 300_000_000_000 // 5 min
+        loop {
+            if std.sys.Clock.now() >= deadline { fail operational("QR login timed out") }
+            if sigs is .Some(sw) {
+                if (std.sys.Signals.try_recv(sw) catch { _ => .None }).is_some() {
+                    fail operational("login cancelled")
+                }
+            }
+            let w = TlWriter.new()
+            w.u32(FN_AUTH_EXPORT_LOGIN_TOKEN)
+            w.i32(acc.app_id)
+            w.str(acc.app_hash)
+            w.vec_hdr(0) // except_ids
+            let res: Result<TlObj, Problem> = try conn.invoke(w.buf.view_of(), 30_000_000_000)
+            match res {
+                .Err(p) => {
+                    if rpc_error_from_problem(p) is .Some(e) {
+                        if e.kind == "SESSION_PASSWORD_NEEDED" {
+                            let _ = try posix_unlink(qr_path)
+                            close_sigs_opt(std.mem.replace(mut sigs, .None))
+                            let pw = prompt_secret("Two-step verification password")?
+                            let auth_obj = perform_srp_auth(mut conn, pw, 30_000_000_000)?
+                            uid = auth_user_id(auth_obj)?
+                            break
+                        }
+                    }
+                    fail p
+                },
+                .Ok(tok) => {
+                    if tok.cid == CT_AUTH_LOGIN_TOKEN_SUCCESS {
+                        uid = auth_user_id(tok.obj("authorization"))?
+                        break
+                    } else if tok.cid == CT_AUTH_LOGIN_TOKEN_MIGRATE_TO {
+                        let new_dc = tok.i32("dc_id")
+                        let token_b = tok.bytes("token")
+                        let .Some((_, _, new_addr)) = dc_ipv4(new_dc, false) else { fail operational("unknown DC $new_dc") }
+                        let new_conn = MtConn.connect(new_dc, new_addr, acc.app_id, [], [], 0, 0, false, 25_000_000_000)?
+                        let old = std.mem.replace(mut conn, move new_conn)
+                        MtConn.close(move old)
+                        sess.dc = new_dc
+                        sess.addr = move new_addr
+                        let wi = TlWriter.new()
+                        wi.u32(FN_AUTH_IMPORT_LOGIN_TOKEN)
+                        wi.bytes(token_b.view_of())
+                        let imp_res: Result<TlObj, Problem> = try conn.invoke(wi.buf.view_of(), 30_000_000_000)
+                        let imp = match imp_res {
+                            .Ok(o) => o,
+                            .Err(p) => {
+                                if rpc_error_from_problem(p) is .Some(e) {
+                                    if e.kind == "SESSION_PASSWORD_NEEDED" {
+                                        let _ = try posix_unlink(qr_path)
+                                        close_sigs_opt(std.mem.replace(mut sigs, .None))
+                                        let pw = prompt_secret("Two-step verification password")?
+                                        let auth_obj = perform_srp_auth(mut conn, pw, 30_000_000_000)?
+                                        uid = auth_user_id(auth_obj)?
+                                        break
+                                    }
+                                }
+                                fail p
+                            }
+                        }
+                        if imp.cid == CT_AUTH_LOGIN_TOKEN_SUCCESS {
+                            uid = auth_user_id(imp.obj("authorization"))?
+                            break
+                        }
+                    } else {
+                        let raw_tok = tok.bytes("token")
+                        let b64 = std.enc.base64_str(raw_tok.view_of(), std.enc.Base64.Url)
+                        let url = "tg://login?token=$b64"
+                        let exp_sec = tok.i32("expires").to_i64()
+                        if url != last_url {
+                            if !use_cli_qr {
+                                let html = qr_html_page(url, profile, exp_sec)?
+                                write_private_file(qr_path, html)?
+                                if !browser_opened {
+                                    if open_in_browser(qr_path) {
+                                        browser_opened = true
+                                        std.sys.Stdio.eprintln("Opened QR login in browser (use --cli-qr for terminal QR)")
+                                    } else {
+                                        let _ = try posix_unlink(qr_path)
+                                        use_cli_qr = true
+                                        std.sys.Stdio.eprintln("Could not open browser; rendering QR in terminal")
+                                        let qr_s = qr_terminal_string(url)?
+                                        let _ = std.sys.Stdio.write_err_bytes(std.bytes.of_str(qr_s).view_of()) catch { _ => () }
+                                    }
+                                }
+                            } else {
+                                let qr_s = qr_terminal_string(url)?
+                                let _ = std.sys.Stdio.write_err_bytes(std.bytes.of_str(qr_s).view_of()) catch { _ => () }
+                            }
+                            last_url = move url
+                        }
+                        // Wait until updateLoginToken arrives or the token nears expiry (~28s)
+                        let now_srv = std.sys.Clock.wall().ns / 1_000_000_000 + conn.time_offset
+                        let wait_sec = if exp_sec > now_srv + 2 { std.num.min(exp_sec - now_srv - 1, 30) } else { 25 }
+                        let refresh_at = std.sys.Clock.now() + wait_sec.to_u64() * 1_000_000_000
+                        while std.sys.Clock.now() < refresh_at && std.sys.Clock.now() < deadline {
+                            if sigs is .Some(sw) {
+                                if (std.sys.Signals.try_recv(sw) catch { _ => .None }).is_some() {
+                                    fail operational("login cancelled")
+                                }
+                            }
+                            let batches = conn.poll_updates(500i32) catch { _ => [] }
+                            let got_login = false
+                            for b in move batches {
+                                if b.cid == CT_UPDATE_SHORT && b.obj("update").cid == CT_UPDATE_LOGIN_TOKEN {
+                                    got_login = true
+                                } else if b.cid is CT_UPDATES | CT_UPDATES_COMBINED {
+                                    for u in b.objs("updates") {
+                                        if u.cid == CT_UPDATE_LOGIN_TOKEN { got_login = true }
+                                    }
+                                }
+                            }
+                            if got_login { break }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    acc.user_id = uid
+    sess.dc = conn.dc
+    sess.auth_key = conn.auth_key.clone()
+    sess.auth_key_id = conn.auth_key_id.clone()
+    sess.salt = conn.salt
+    sess.time_offset = conn.time_offset
+    sess.user_id = uid
+    save_session_file(sess_path, sess)?
+    posix_chmod(sess_path, 0o600u32)?
+    save_account(dir, acc)?
+
+    let out = "{\"ok\":true,\"profile\":${std.json.encode(profile)},\"account\":$uid"
+    if acc.app_id == TEST_APP_ID { out.push(",\"test_app\":true") }
+    out.push(",\"running\":false}\n")
+    output(out)?
+    0
+}
+
+// One-shot logout when daemon is stopped (validates session, calls auth.logOut, clears local files)
+priv fn run_offline_logout(dir: str, profile: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.os.Libc, Posix } fails { Problem } {
+    let lock_fd = lock_profile(dir, profile)?
+    defer std.sys.Fs.close_quiet(move lock_fd)
+    let has_session = check_logout_files(dir, profile)?
+    let acc = load_account(dir, profile)?
+    let remote = "unconfirmed"
+    if !has_session {
+        remote = "session_missing"
+    } else {
+        let sess_opt = load_session_file("$dir/session.json")?
+        let .Some(sess) = sess_opt else {
+            fail operational("invalid session, check Telegram Devices before changing local files")
+        }
+        if sess.auth_key.len() != 256 || sess.auth_key_id.len() != 8 {
+            fail operational("invalid session, check Telegram Devices before changing local files")
+        }
+        if sess.bot || (sess.user_id != 0 && sess.user_id != acc.user_id) {
+            fail operational("session does not match this profile, refusing logout")
+        }
+        let conn_res: Result<MtConn, Problem> = try MtConn.connect(
+            sess.dc, sess.addr, acc.app_id, sess.auth_key, sess.auth_key_id,
+            sess.salt, sess.time_offset, false, 15_000_000_000
+        )
+        match conn_res {
+            .Err(p) => {
+                if is_stale_session_error(p) {
+                    remote = "already_unauthorized"
+                } else {
+                    fail operational("cannot verify the saved session, local login retained")
+                }
+            },
+            .Ok(conn) => {
+                defer MtConn.close(move conn)
+                let w = TlWriter.new()
+                w.u32(FN_AUTH_LOG_OUT)
+                let lr: Result<TlObj, Problem> = try conn.invoke(w.buf.view_of(), 15_000_000_000)
+                match lr {
+                    .Ok(_) => remote = "revoked",
+                    .Err(p) => {
+                        if is_stale_session_error(p) {
+                            remote = "already_unauthorized"
+                        } else {
+                            fail operational("logout unconfirmed, local login retained")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    clear_logout_files(dir, profile, acc)?
+    "{\"ok\":true,\"action\":\"logout\",\"logout\":{\"profile\":${std.json.encode(profile)},\"remote\":${std.json.encode(remote)},\"local_cleared\":true},\"ms\":0}\n"
+}

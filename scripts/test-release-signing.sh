@@ -1,5 +1,5 @@
 #!/bin/sh
-# Exercise packaging and installation offline with a stub Go build and local assets.
+# Exercise packaging and installation offline with a stub Blood build and local assets.
 set -eu
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -11,12 +11,8 @@ sh scripts/test-signing-fixture.sh "$work"
 cd "$work"
 export PATH="$work/stubs:/usr/bin:/bin" XDG_DATA_HOME="$work/data" HOME="$work" TMPDIR="$work"
 export CLIT_SIGNING_KEY="$work/key" CLIT_INSTALL_DIR="$work/dest"
-cat > stubs/go <<'EOF'
+cat > stubs/blood <<'EOF'
 #!/bin/sh
-case " $* " in
-    *" -X clit/internal/cli.version=$CLIT_VERSION "*) ;;
-    *) exit 1 ;;
-esac
 while [ "$1" != -o ]; do shift; done
 printf '#!/bin/sh\necho "%s"\n' "$CLIT_VERSION" > "$2"
 EOF
@@ -74,7 +70,7 @@ CLIT_SIGNING_KEY='' sh scripts/package.sh --stage
 staged=bin/staging/v$CLIT_VERSION
 signed=bin/release/v$CLIT_VERSION
 [ ! -e "$staged/SHA256SUMS.sig" ] && [ ! -e "$signed" ] || exit 1
-printf '#!/bin/sh\nexit 1\n' > stubs/go
+printf '#!/bin/sh\nexit 1\n' > stubs/blood
 export CLIT_SIGNING_PASSPHRASE=fixture
 openssl pkey -in "$work/key" -aes256 -passout env:CLIT_SIGNING_PASSPHRASE -out encrypted.pem
 CLIT_SIGNING_KEY="$work/encrypted.pem"

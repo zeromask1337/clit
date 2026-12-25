@@ -1,0 +1,512 @@
+namespace clit
+
+// Account, privacy, channels, stats graphs, forums, groups, invites,
+// folders, stories, calls, and Telegram Stars RPC operations.
+
+priv fn privacy_key_cid(key: str) -> u32 fails { Problem } {
+    match key {
+        "last-seen" => CT_INPUT_PRIVACY_KEY_STATUS_TIMESTAMP,
+        "invites" => CT_INPUT_PRIVACY_KEY_CHAT_INVITE,
+        "calls" => CT_INPUT_PRIVACY_KEY_PHONE_CALL,
+        "calls-p2p" => CT_INPUT_PRIVACY_KEY_PHONE_P2_P,
+        "forwards" => CT_INPUT_PRIVACY_KEY_FORWARDS,
+        "profile-photo" => CT_INPUT_PRIVACY_KEY_PROFILE_PHOTO,
+        "phone-number" => CT_INPUT_PRIVACY_KEY_PHONE_NUMBER,
+        "added-by-phone" => CT_INPUT_PRIVACY_KEY_ADDED_BY_PHONE,
+        "voice-messages" => CT_INPUT_PRIVACY_KEY_VOICE_MESSAGES,
+        "about" => CT_INPUT_PRIVACY_KEY_ABOUT,
+        "birthday" => CT_INPUT_PRIVACY_KEY_BIRTHDAY,
+        "gifts-auto-save" => CT_INPUT_PRIVACY_KEY_STAR_GIFTS_AUTO_SAVE,
+        "no-paid-messages" => CT_INPUT_PRIVACY_KEY_NO_PAID_MESSAGES,
+        "saved-music" => CT_INPUT_PRIVACY_KEY_SAVED_MUSIC,
+        _ => fail usage("unknown --privacy-key")
+    }
+}
+
+priv fn privacy_rules_json(key: str, res: TlObj) -> str {
+    let items: Vec<str> = []
+    for r in res.objs("rules") {
+        let rtype = match r.cid {
+            CT_PRIVACY_VALUE_ALLOW_ALL => "allow_all",
+            CT_PRIVACY_VALUE_DISALLOW_ALL => "disallow_all",
+            CT_PRIVACY_VALUE_ALLOW_CONTACTS => "allow_contacts",
+            CT_PRIVACY_VALUE_DISALLOW_CONTACTS => "disallow_contacts",
+            CT_PRIVACY_VALUE_ALLOW_USERS => "allow_users",
+            CT_PRIVACY_VALUE_DISALLOW_USERS => "disallow_users",
+            CT_PRIVACY_VALUE_ALLOW_CHAT_PARTICIPANTS => "allow_chats",
+            CT_PRIVACY_VALUE_DISALLOW_CHAT_PARTICIPANTS => "disallow_chats",
+            CT_PRIVACY_VALUE_ALLOW_CLOSE_FRIENDS => "allow_close_friends",
+            CT_PRIVACY_VALUE_ALLOW_PREMIUM => "allow_premium",
+            CT_PRIVACY_VALUE_ALLOW_BOTS => "allow_bots",
+            CT_PRIVACY_VALUE_DISALLOW_BOTS => "disallow_bots",
+            _ => "other"
+        }
+        let s = "{\"type\":${std.json.encode(rtype)}"
+        let uids = r.i64s("users")
+        if !uids.is_empty() {
+            let us: Vec<str> = []
+            for id in uids { us.push("$id") }
+            s.push(",\"user_ids\":[${std.text.join(us, ",")}]")
+        }
+        let cids = r.i64s("chats")
+        if !cids.is_empty() {
+            let cs: Vec<str> = []
+            for id in cids { cs.push("$id") }
+            s.push(",\"chat_ids\":[${std.text.join(cs, ",")}]")
+        }
+        s.push("}")
+        items.push(move s)
+    }
+    "{\"key\":${std.json.encode(key)},\"rules\":[${std.text.join(items, ",")}]}"
+}
+
+priv fn mt_account_show(mut c: MtClient, timeout_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    w.u32(FN_USERS_GET_FULL_USER)
+    w.u32(CT_INPUT_USER_SELF)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities(res.objs("users"), res.objs("chats"))
+    let full = res.obj("full_user")
+    let about = full.str("about")
+    let uid = full.i64("id")
+    let first = ""
+    let last = ""
+    let uname = ""
+    for u in res.objs("users") {
+        if u.cid == CT_USER && u.i64("id") == uid {
+            first = u.str("first_name")
+            last = u.str("last_name")
+            uname = u.str("username")
+            break
+        }
+    }
+    "{\"id\":$uid,\"first_name\":${std.json.encode(first)},\"last_name\":${std.json.encode(last)},\"username\":${std.json.encode(uname)},\"about\":${std.json.encode(about)}}"
+}
+
+priv fn mt_account_update(mut c: MtClient, first: str, last: str, clear_last: bool, about: str, clear_about: bool, timeout_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let flags: u32 = 0u32
+    if !first.is_empty() { flags = flags | 1u32 }
+    if !last.is_empty() || clear_last { flags = flags | 2u32 }
+    if !about.is_empty() || clear_about { flags = flags | 4u32 }
+    let w = TlWriter.new()
+    w.u32(FN_ACCOUNT_UPDATE_PROFILE)
+    w.u32(flags)
+    if !first.is_empty() { w.str(first) }
+    if !last.is_empty() || clear_last { w.str(if clear_last { "" } else { last }) }
+    if !about.is_empty() || clear_about { w.str(if clear_about { "" } else { about }) }
+    let u = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities([u.clone()], [])
+    if peer_from_user(u) is .Some(p) { return p.to_json() }
+    "{}"
+}
+
+priv fn mt_account_username(mut c: MtClient, username: str, timeout_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let clean = username.strip_prefix("@") ?? username.clone()
+    let w = TlWriter.new()
+    w.u32(FN_ACCOUNT_UPDATE_USERNAME)
+    w.str(clean)
+    let u = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities([u.clone()], [])
+    if peer_from_user(u) is .Some(p) { return p.to_json() }
+    "{}"
+}
+
+priv fn mt_account_blocked(mut c: MtClient, offset: i32, limit: i32, timeout_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    w.u32(FN_CONTACTS_GET_BLOCKED)
+    w.u32(0u32)
+    w.i32(offset)
+    w.i32(limit)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities(res.objs("users"), res.objs("chats"))
+    let items: Vec<str> = []
+    for bp in res.objs("blocked") {
+        let pid = tl_peer_id(bp.obj("peer_id"))
+        let p_opt: Option<PeerInfo> = try c.peers.get(pid)
+        if p_opt is .Some(p) { items.push(p.to_json()) }
+    }
+    "[${std.text.join(items, ",")}]"
+}
+
+// =========================================================================
+// Channels & Broadcast/Megagroup Statistics + Async Daily Graphs
+// =========================================================================
+
+priv fn mt_channel_create(mut c: MtClient, title: str, about: str, megagroup: bool, timeout_ns: u64) -> i64
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    w.u32(FN_CHANNELS_CREATE_CHANNEL)
+    w.u32(if megagroup { 2u32 } else { 1u32 })
+    w.str(title)
+    w.str(about)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities(res.objs("users"), res.objs("chats"))
+    for ch in res.objs("chats") {
+        if peer_from_chat(ch) is .Some(p) { return p.id }
+    }
+    0
+}
+
+priv fn mt_channel_inspect(mut c: MtClient, p: PeerInfo, timeout_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    w.u32(FN_CHANNELS_GET_FULL_CHANNEL)
+    write_input_channel(mut w, p)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities(res.objs("users"), res.objs("chats"))
+    let fc = res.obj("full_chat")
+    let ch = TlObj.empty()
+    let plain = channel_plain_id(p.id)
+    for item in res.objs("chats") {
+        if item.cid == CT_CHANNEL && item.i64("id") == plain { ch = item.clone(); break }
+    }
+    let kind = if ch.bool("megagroup") && !ch.bool("broadcast") { "supergroup" } else { "channel" }
+    let title = ch.str("title")
+    let uname = ch.str("username")
+    let about = fc.str("about")
+    let creator = ch.bool("creator")
+    let forum = ch.bool("forum")
+    let sigs = ch.bool("signatures")
+    let sig_prof = ch.bool("signature_profiles")
+    let can_stats = fc.bool("can_view_stats")
+
+    let out = "{\"kind\":${std.json.encode(kind)},\"title\":${std.json.encode(title)}"
+    if !uname.is_empty() { out.push(",\"username\":${std.json.encode(uname)}") }
+    out.push(",\"about\":${std.json.encode(about)},\"creator\":$creator,\"forum\":$forum,\"signatures\":$sigs,\"signature_profiles\":$sig_prof,\"can_view_stats\":$can_stats")
+    if fc.has("participants_count") { out.push(",\"participants\":${fc.i32("participants_count")}") }
+    if fc.has("admins_count") { out.push(",\"admins\":${fc.i32("admins_count")}") }
+    if fc.has("online_count") { out.push(",\"online\":${fc.i32("online_count")}") }
+    if fc.has("linked_chat_id") && fc.i64("linked_chat_id") > 0 {
+        out.push(",\"linked_chat\":${channel_tdlib_id(fc.i64("linked_chat_id"))}")
+    }
+    out.push("}")
+    out
+}
+
+priv fn parse_daily_graph_json(graph_name: str, raw_json: str, mut daily_out: Vec<str>) {
+    let c = std.json.Cursor.new(raw_json)
+    let cols_opt: Option<std.json.Cursor> = try c.field("columns")
+    let .Some(cols_c) = cols_opt else { return }
+    let names_map: Map<str, str> = Map.new()
+    let n_opt: Option<std.json.Cursor> = try c.field("names")
+    if n_opt is .Some(nc) {
+        let cur = nc
+        loop {
+            let nf = cur.next_field() catch { _ => break }
+            let .Some(fld) = nf else { break }
+            let k = fld.key_raw.to_str() catch { _ => continue }
+            let v = fld.value.as_str() catch { _ => continue }
+            names_map.insert(move k, move v)
+        }
+    }
+    let days: Vec<str> = []
+    let series_list: Vec<(str, Vec<Option<f64>>)> = []
+    let cur_cols = cols_c
+    loop {
+        let el = cur_cols.next_elem() catch { _ => break }
+        let .Some(col) = el else { break }
+        let cc = col
+        let first_el = cc.next_elem() catch { _ => continue }
+        let .Some(key_c) = first_el else { continue }
+        let key = key_c.as_str() catch { _ => continue }
+        if key == "x" {
+            loop {
+                let vel = cc.next_elem() catch { _ => break }
+                let .Some(vc) = vel else { break }
+                let ts = vc.as_i64() catch { _ => continue }
+                let sec = if ts >= 1_000_000_000_000 { ts / 1000 } else { ts }
+                let date_s = std.time.format_rfc3339(std.time.Timestamp { ns: sec * 1_000_000_000 })
+                if date_s.len() >= 10 { days.push(date_s[0..10].clone()) }
+            }
+        } else {
+            let label_opt: Option<str> = try names_map.get(key)
+            let label = label_opt ?? key.clone()
+            let vals: Vec<Option<f64>> = []
+            loop {
+                let vel = cc.next_elem() catch { _ => break }
+                let .Some(vc) = vel else { break }
+                let f_opt: Option<f64> = try vc.as_f64()
+                vals.push(f_opt)
+            }
+            series_list.push((move label, move vals))
+        }
+    }
+    for (label, vals) in series_list {
+        let n = std.num.min(days.len(), vals.len())
+        for i in 0..n {
+            if vals[i] is .Some(v) {
+                daily_out.push("{\"day\":${std.json.encode(days[i])},\"graph\":${std.json.encode(graph_name)},\"series\":${std.json.encode(label)},\"value\":$v}")
+            }
+        }
+    }
+}
+
+priv fn mt_channel_stats(mut c: MtClient, p: PeerInfo, include_history: bool, timeout_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Fs, Posix } fails { Problem } {
+    let w = TlWriter.new()
+    if p.kind == "supergroup" { w.u32(FN_STATS_GET_MEGAGROUP_STATS) } else { w.u32(FN_STATS_GET_BROADCAST_STATS) }
+    w.u32(0u32)
+    write_input_channel(mut w, p)
+    let dc_used = c.conn.dc
+    let res_r: Result<TlObj, Problem> = try c.invoke(w.buf.view_of(), timeout_ns)
+    let res = match res_r {
+        .Ok(o) => o,
+        .Err(err) => {
+            if rpc_error_from_problem(err) is .Some(re) {
+                if re.kind == "STATS_MIGRATE" && re.arg > 0 {
+                    dc_used = re.arg.to_i32()
+                    c.invoke_on_dc(dc_used, false, w.buf.view_of(), timeout_ns)?
+                } else { fail err }
+            } else { fail err }
+        }
+    }
+    let period = res.obj("period")
+    let min_date = period.i32("min_date")
+    let max_date = period.i32("max_date")
+    let metric_keys: Vec<str> = if p.kind == "supergroup" {
+        ["members", "messages", "viewers", "posters"]
+    } else {
+        ["followers", "views_per_post", "shares_per_post", "reactions_per_post", "views_per_story", "shares_per_story", "reactions_per_story"]
+    }
+    let m_items: Vec<str> = []
+    for k in metric_keys {
+        let mv = res.obj(k)
+        if mv.cid == CT_STATS_ABS_VALUE_AND_PREV {
+            m_items.push("${std.json.encode(k)}:{\"current\":${mv.f64("current")},\"previous\":${mv.f64("previous")}}")
+        }
+    }
+    let notif = res.obj("enabled_notifications")
+    let daily: Vec<str> = []
+    let unavail: Vec<str> = []
+    if include_history {
+        let gkeys: Vec<str> = if p.kind == "supergroup" {
+            ["growth_graph", "members_graph", "new_members_by_source_graph", "languages_graph", "messages_graph", "actions_graph"]
+        } else {
+            ["growth_graph", "followers_graph", "mute_graph", "top_hours_graph", "interactions_graph", "iv_interactions_graph", "views_by_source_graph", "new_followers_by_source_graph", "languages_graph", "reactions_by_emotion_graph", "story_interactions_graph"]
+        }
+        for gk in gkeys {
+            let g = res.obj(gk)
+            if g.cid == CT_STATS_GRAPH_ASYNC {
+                let wa = TlWriter.new()
+                wa.u32(FN_STATS_LOAD_ASYNC_GRAPH)
+                wa.u32(0u32)
+                wa.str(g.str("token"))
+                let loaded_opt: Option<TlObj> = try c.invoke_on_dc(dc_used, false, wa.buf.view_of(), timeout_ns)
+                if loaded_opt is .Some(lg) { g = move lg }
+            }
+            if g.cid == CT_STATS_GRAPH {
+                parse_daily_graph_json(gk, g.obj("json").str("data"), mut daily)
+            } else if g.cid == CT_STATS_GRAPH_ERROR {
+                unavail.push(std.json.encode(gk))
+            }
+        }
+    }
+    let posts_j: Vec<str> = []
+    for pi in res.objs("recent_posts_interactions") {
+        if pi.cid == CT_POST_INTERACTION_COUNTERS_MESSAGE {
+            posts_j.push("{\"kind\":\"message\",\"id\":${pi.i32("msg_id")},\"views\":${pi.i32("views")},\"forwards\":${pi.i32("forwards")},\"reactions\":${pi.i32("reactions")}}")
+        } else if pi.cid == CT_POST_INTERACTION_COUNTERS_STORY {
+            posts_j.push("{\"kind\":\"story\",\"id\":${pi.i32("story_id")},\"views\":${pi.i32("views")},\"forwards\":${pi.i32("forwards")},\"reactions\":${pi.i32("reactions")}}")
+        }
+    }
+    let out = "{\"kind\":${std.json.encode(p.kind)},\"min_date\":$min_date,\"max_date\":$max_date,\"metrics\":{${std.text.join(m_items, ",")}}"
+    if notif.cid == CT_STATS_PERCENT_VALUE {
+        out.push(",\"enabled_notifications\":{\"part\":${notif.f64("part")},\"total\":${notif.f64("total")}}")
+    }
+    if !daily.is_empty() { out.push(",\"daily\":[${std.text.join(daily, ",")}]") }
+    if !posts_j.is_empty() { out.push(",\"posts\":[${std.text.join(posts_j, ",")}]") }
+    if !unavail.is_empty() { out.push(",\"unavailable\":[${std.text.join(unavail, ",")}]") }
+    out.push("}")
+    out
+}
+
+// =========================================================================
+// Forums, Groups, Invites, Folders, Stories, Calls, Stars
+// =========================================================================
+
+priv fn mt_forum_topics(mut c: MtClient, p: PeerInfo, query: str, cursor: str, limit: i32, timeout_ns: u64) -> (str, str)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let off_date: i32 = 0i32
+    let off_id: i32 = 0i32
+    let off_topic: i32 = 0i32
+    if !cursor.is_empty() {
+        let parts = cursor.split(":")
+        if parts.len() == 6 {
+            off_date = decimal(parts[2]).to_i32()
+            off_id = decimal(parts[3]).to_i32()
+            off_topic = decimal(parts[4]).to_i32()
+        }
+    }
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_GET_FORUM_TOPICS)
+    w.u32(if !query.is_empty() { 1u32 } else { 0u32 })
+    write_input_peer(mut w, p)
+    if !query.is_empty() { w.str(query) }
+    w.i32(off_date)
+    w.i32(off_id)
+    w.i32(off_topic)
+    w.i32(limit)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    let items: Vec<str> = []
+    let last_date: i32 = 0i32
+    let last_top: i32 = 0i32
+    let last_id: i32 = 0i32
+    for t in res.objs("topics") {
+        if t.cid != CT_FORUM_TOPIC { continue }
+        let tid = t.i32("id")
+        last_id = tid
+        last_date = t.i32("date")
+        last_top = t.i32("top_message")
+        let s = "{\"id\":$tid,\"title\":${std.json.encode(t.str("title"))}"
+        if t.bool("hidden") { s.push(",\"hidden\":true") }
+        let ic = t.i32("icon_color")
+        if ic != 0i32 { s.push(",\"icon_color\":\"$ic\"") }
+        let ie = t.i64("icon_emoji_id")
+        if ie != 0 { s.push(",\"icon_emoji_id\":\"$ie\"") }
+        if last_top != 0i32 { s.push(",\"last_id\":$last_top") }
+        if t.i32("unread_count") != 0i32 { s.push(",\"unread\":${t.i32("unread_count")}") }
+        if t.bool("closed") { s.push(",\"closed\":true") }
+        if t.bool("pinned") { s.push(",\"pinned\":true") }
+        s.push("}")
+        items.push(move s)
+    }
+    let next = if items.len().to_i32() >= limit && last_id > 0i32 {
+        "t:${p.id}:$last_date:$last_top:$last_id:$limit"
+    } else { "" }
+    ("[${std.text.join(items, ",")}]", move next)
+}
+
+priv fn admin_rights_mask(rights: str) -> u32 {
+    if rights == "basic_admin" { return 1u32 | 8u32 | 16u32 | 32u32 | 128u32 }
+    let m: u32 = 0u32
+    for item in rights.split(",") {
+        match item {
+            "change_info" => m = m | 1u32,
+            "delete_messages" => m = m | 8u32,
+            "ban_users" => m = m | 16u32,
+            "invite_users" => m = m | 32u32,
+            "pin_messages" => m = m | 128u32,
+            "add_admins" => m = m | 512u32,
+            "manage_call" => m = m | 2048u32,
+            "manage_topics" => m = m | 8192u32,
+            _ => ()
+        }
+    }
+    m
+}
+
+priv fn banned_rights_mask(rights: str, ban: bool) -> u32 {
+    if ban { return 1u32 }
+    let m: u32 = 0u32
+    for item in rights.split(",") {
+        match item {
+            "send_messages" => m = m | 2u32,
+            "send_media" => m = m | 4u32,
+            "send_stickers" => m = m | 8u32,
+            "send_gifs" => m = m | 16u32,
+            "send_games" => m = m | 32u32,
+            "send_inline" => m = m | 64u32,
+            "embed_links" => m = m | 128u32,
+            "send_polls" => m = m | 256u32,
+            "change_info" => m = m | 1024u32,
+            "invite_users" => m = m | 32768u32,
+            "pin_messages" => m = m | 131072u32,
+            "manage_topics" => m = m | 262144u32,
+            "send_photos" => m = m | 524288u32,
+            "send_videos" => m = m | 1048576u32,
+            "send_roundvideos" => m = m | 2097152u32,
+            "send_audios" => m = m | 4194304u32,
+            "send_voices" => m = m | 8388608u32,
+            "send_docs" => m = m | 16777216u32,
+            "send_plain" => m = m | 33554432u32,
+            "send_reactions" => m = m | 134217728u32,
+            _ => ()
+        }
+    }
+    m
+}
+
+priv fn participant_json(pt: TlObj, c: MtClient) -> str {
+    let uid = if pt.has("user_id") { pt.i64("user_id") } else { tl_peer_id(pt.obj("peer")) }
+    let p_opt: Option<PeerInfo> = try c.peers.get(uid)
+    let p = p_opt ?? PeerInfo { id: uid, kind: "user" }
+    let (role, present) = match pt.cid {
+        CT_CHANNEL_PARTICIPANT_CREATOR | CT_CHAT_PARTICIPANT_CREATOR => ("creator", true),
+        CT_CHANNEL_PARTICIPANT_ADMIN | CT_CHAT_PARTICIPANT_ADMIN => ("admin", true),
+        CT_CHANNEL_PARTICIPANT_BANNED => {
+            let br = pt.obj("banned_rights")
+            if br.bool("view_messages") { ("banned", false) } else { ("restricted", true) }
+        },
+        CT_CHANNEL_PARTICIPANT_LEFT => ("left", false),
+        _ => ("member", true)
+    }
+    let rank = pt.str("rank")
+    let out = "{\"peer\":${p.to_json()},\"role\":${std.json.encode(role)},\"present\":$present"
+    if !rank.is_empty() { out.push(",\"rank\":${std.json.encode(rank)}") }
+    out.push("}")
+    out
+}
+
+priv fn exported_invite_json(inv: TlObj) -> str {
+    let out = "{\"link\":${std.json.encode(inv.str("link"))}"
+    let title = inv.str("title")
+    if !title.is_empty() { out.push(",\"title\":${std.json.encode(title)}") }
+    out.push(",\"admin_id\":${inv.i64("admin_id")},\"date\":${inv.i32("date")}")
+    if inv.bool("permanent") { out.push(",\"permanent\":true") }
+    if inv.bool("revoked") { out.push(",\"revoked\":true") }
+    out.push(",\"approval\":${inv.bool("request_needed")}")
+    if inv.i32("expire_date") > 0i32 { out.push(",\"expires\":${inv.i32("expire_date")}") }
+    if inv.i32("usage_limit") > 0i32 { out.push(",\"usage_limit\":${inv.i32("usage_limit")}") }
+    out.push(",\"usage\":${inv.i32("usage")}")
+    if inv.i32("requested") > 0i32 { out.push(",\"requested\":${inv.i32("requested")}") }
+    out.push("}")
+    out
+}
+
+priv fn folder_json(f: TlObj) -> str {
+    let id = f.i32("id")
+    let title = f.obj("title").str("text")
+    let out = "{\"id\":$id,\"title\":${std.json.encode(title)}"
+    if f.cid == CT_DIALOG_FILTER_CHATLIST { out.push(",\"shared\":true") }
+    let emo = f.str("emoticon")
+    if !emo.is_empty() { out.push(",\"emoticon\":${std.json.encode(emo)}") }
+    if f.has("color") { out.push(",\"color\":${f.i32("color")}") }
+    let types: Vec<str> = []
+    if f.bool("contacts") { types.push("\"contacts\"") }
+    if f.bool("non_contacts") { types.push("\"non-contacts\"") }
+    if f.bool("groups") { types.push("\"groups\"") }
+    if f.bool("broadcasts") { types.push("\"channels\"") }
+    if f.bool("bots") { types.push("\"bots\"") }
+    if !types.is_empty() { out.push(",\"types\":[${std.text.join(types, ",")}]") }
+    let skip: Vec<str> = []
+    if f.bool("exclude_muted") { skip.push("\"muted\"") }
+    if f.bool("exclude_read") { skip.push("\"read\"") }
+    if f.bool("exclude_archived") { skip.push("\"archived\"") }
+    if !skip.is_empty() { out.push(",\"skip\":[${std.text.join(skip, ",")}]") }
+    out.push("}")
+    out
+}
+
+priv fn story_json(st: TlObj) -> str {
+    let id = st.i32("id")
+    let out = "{\"id\":$id,\"date\":${st.i32("date")},\"expire_date\":${st.i32("expire_date")}"
+    let cap = st.str("caption")
+    if !cap.is_empty() { out.push(",\"caption\":${std.json.encode(cap)}") }
+    let mj = tl_media_json(st.obj("media"))
+    if !mj.is_empty() { out.push(",\"media\":$mj") }
+    if st.cid == CT_STORY_ITEM_SKIPPED { out.push(",\"partial\":true") }
+    if st.bool("pinned") { out.push(",\"pinned\":true") }
+    if st.bool("out") { out.push(",\"out\":true") }
+    if st.bool("edited") { out.push(",\"edited\":true") }
+    if st.bool("noforwards") { out.push(",\"protected\":true") }
+    let vw = st.obj("views")
+    if vw.cid == CT_STORY_VIEWS {
+        out.push(",\"views\":{\"count\":${vw.i32("views_count")},\"reactions\":${vw.i32("reactions_count")},\"forwards\":${vw.i32("forwards_count")}}")
+    }
+    out.push("}")
+    out
+}

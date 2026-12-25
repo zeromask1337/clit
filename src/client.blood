@@ -1,0 +1,115 @@
+namespace clit
+
+priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    if std.path.is_abs(path) { return std.path.normalize(path) }
+    let base = std.sys.Fs.resolve(".") catch { _ => fail usage("cannot resolve working directory") }
+    std.path.normalize(std.path.join(base, path))
+}
+
+priv fn profile_dir(profile: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let bad = "use a 1–32 character profile name with letters, digits, _ or -"
+    if profile.is_empty() || profile.len() > 32 { fail usage(bad) }
+    for i in 0..profile.len() {
+        let c = profile.byte(i)
+        if !std.text.is_ascii_alnum(c) && (i == 0 || (c != '_' && c != '-')) { fail usage(bad) }
+    }
+    let root = env("CLIT_HOME")?
+    if root.is_empty() {
+        let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail usage("$$HOME is not defined") }
+        root = std.path.join(home, ".clit")
+    }
+    let dir = absolute(std.path.join(root, profile))?
+    if dir.len() + "/clit.sock".len() >= 104 {
+        fail usage("profile path too long for a Unix socket, choose a shorter CLIT_HOME")
+    }
+    dir
+}
+
+priv const NO_LOGIN: str = "profile is not signed in, run clit login"
+
+priv fn private_dir(dir: str, profile: str) -> bool needs { std.sys.Fs } fails { Problem } {
+    let meta = std.sys.Fs.lstat(dir) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false,
+        _ => fail operational("cannot inspect profile directory")
+    }
+    if !(meta.kind is .Dir) || (meta.mode & 0o077) != 0 {
+        fail operational("profile $profile must be a private directory with mode 0700")
+    }
+    true
+}
+
+priv fn connect(dir: str, profile: str) -> std.os.Fd
+    needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, Posix }
+    fails { Problem } {
+    if !private_dir(dir, profile)? { fail operational(NO_LOGIN.clone()) }
+    let socket = "$dir/clit.sock"
+    std.os.unix_connect_nonblocking(socket) catch {
+        std.os.Errno { code } => {
+            if code != std.os.ENOENT && code != std.os.ECONNREFUSED {
+                fail operational("cannot connect to profile daemon")
+            }
+            // Only startup can precede a second dial. Once connected, never
+            // retry a write, even if the daemon vanishes before replying.
+            daemon_start(dir, profile)?
+            std.os.unix_connect_nonblocking(socket) catch { _ => fail operational("cannot connect to profile daemon") }
+        }
+    }
+}
+
+priv fn prepare(mut r: Request) needs { std.sys.Stdio, std.sys.Fs } fails { Problem } {
+    if r.on("stdin") {
+        let err = "text must contain at most 4096 valid characters"
+        let bytes = std.sys.Stdio.read_all_bytes(16384) catch { _ => fail usage(err) }
+        let text = bytes.to_str() catch { _ => fail usage(err) }
+        r.flags.insert("text", move text)
+    }
+    for key in ["file", "output"] {
+        if r.flags.contains(key) {
+            let path = absolute(r.value(key))?
+            r.flags.insert(key.clone(), move path)
+        }
+    }
+    for item in mut r.files { item = absolute(item)? }
+}
+
+priv fn account_info(text: str) -> (i64, bool) fails { std.json.Bad, Problem } {
+    let source = std.json.Cursor.new(text)
+    let .Some(c) = source.next_doc()? else { fail operational("invalid account configuration") }
+    let id = c.field("user_id")?.as_i64()?
+    let app = c.field("app_id")?.as_i64()?
+    if id <= 0 || app <= 0 || c.field("app_hash")?.as_str()?.is_empty() || !source.at_end() {
+        fail operational("invalid account configuration")
+    }
+    (id, app == 17349)
+}
+
+priv fn running(dir: str) -> bool
+    needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Problem } {
+    let fd = std.os.unix_connect_nonblocking("$dir/clit.sock") catch {
+        std.os.Errno { code } => {
+            if code == std.os.ENOENT || code == std.os.ECONNREFUSED { return false }
+            fail operational("cannot connect to profile daemon")
+        }
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    exchange(fd, Request { name: "status" })? == 0
+}
+
+priv fn status(dir: str, profile: str) -> str
+    needs { std.sys.Fs, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Problem } {
+    let out = "{\"ok\":true,\"profile\":${std.json.encode(profile)}"
+    let empty = "$out,\"running\":false}\n"
+    if !private_dir(dir, profile)? { return empty }
+    let text = std.sys.Fs.read_text("$dir/account.json") catch {
+        std.sys.IoError { kind: .NotFound, .. } => return empty,
+        _ => fail operational("invalid account configuration")
+    }
+    let (id, sample) = account_info(text) catch {
+        std.json.Bad { .. } => fail operational("invalid account configuration"),
+        _ => ?
+    }
+    out.push(",\"account\":$id")
+    if sample { out.push(",\"test_app\":true") }
+    out.push(",\"running\":${running(dir)?}}\n")
+    out
+}

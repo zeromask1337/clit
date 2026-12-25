@@ -10,7 +10,7 @@ With [Homebrew](https://brew.sh) on macOS or Linux:
 brew install zeromask1337/tap/clit
 ```
 
-Or install the latest release for macOS or Linux (arm64 or amd64):
+Or install the latest release for macOS (Apple Silicon) or Linux (arm64 or amd64):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh
@@ -78,7 +78,7 @@ clit login
 clit status && clit me
 ```
 
-`clit login` prompts for your [Telegram API ID and hash](https://my.telegram.org/apps) (or reads `TG_API_ID` and `TG_API_HASH`), then signs in by QR or `--phone`. See `clit login --help` and [the upgrade guide](docs/upgrade.md) before replacing a daemon or binary.
+`clit login` prompts for your [Telegram API ID and hash](https://my.telegram.org/apps) (or reads `TG_API_ID` and `TG_API_HASH`), then opens an auto-refreshing QR code in your browser (pass `--cli-qr` to render the QR code in the terminal, or `--phone` for phone and code sign-in). See `clit login --help` and [the upgrade guide](docs/upgrade.md) before replacing a daemon or binary.
 
 ## Features
 
@@ -126,10 +126,30 @@ Run `clit --help` for the command overview, `clit COMMAND --help` for flags, and
 
 ## Development
 
+`clit` is written in pure Blood (`package.blood` + `src/*.blood`) with no Go dependency. It implements MTProto 2.0 (AES-256-IGE, 2048-bit DH/RSA/SRP, Layer 236 TL codec), the background profile daemon, interactive phone/QR login, HTML/Markdown formatting, media validation (`image`), HTTPS TGStat imports (`http`/`http.tls`), and the SQLite 3 statistics archive (`bsqlite`).
+
+Build and test from the repository root with Blood 0.0.22+ and Clang 16+:
+
 ```sh
-go test ./...
-go test -race ./...
-go vet ./...
+blood check
+blood test --release
+blood build -o bin/clit
 ```
 
-Tests run offline with synthetic Telegram RPC responses. No Telegram account is needed. See the [release guide](docs/release-signing.md) for unsigned rehearsals, signed releases and Homebrew updates.
+### Benchmarks (Full Blood vs Go)
+
+Apple M4, macOS 27.3 arm64, Blood 0.0.22 vs Go 1.27.5 (`CGO_ENABLED=0 -ldflags="-s -w"`), 100 runs + 10 warmups via `scripts/bench-blood.py`.
+
+| Workload | Go median | Blood median | Speedup | Go peak MiB | Blood peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `--version` | 4.376 ms | 1.312 ms | 3.34× | 16.25 | 2.75 |
+| `commands` | 4.646 ms | 1.310 ms | 3.55× | 17.58 | 2.66 |
+| Send preview (plain) | 4.497 ms | 1.354 ms | 3.32× | 16.88 | 3.11 |
+| Send preview (Markdown) | 4.526 ms | 1.342 ms | 3.37× | 16.98 | 3.19 |
+| Send preview (HTML) | 4.522 ms | 1.361 ms | 3.32× | 16.90 | 3.20 |
+| `status` | 4.405 ms | 1.326 ms | 3.32× | 16.48 | 2.92 |
+| `history` (Unix socket) | 4.741 ms | 1.448 ms | 3.27× | 17.19 | 3.44 |
+| `stats list` (SQLite 3) | 5.213 ms | 1.938 ms | 2.69× | 18.17 | 7.78 |
+| Standalone binary size | 24.66 MiB | 8.48 MiB | **−65.6%** | — | — |
+
+Tests run offline with synthetic responses and local SQLite archives. No Telegram account is needed. See the [release guide](docs/release-signing.md) for unsigned rehearsals, signed releases and Homebrew updates.

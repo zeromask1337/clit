@@ -19,7 +19,7 @@ def verified_formula(tag, dir, installer: File.join(__dir__, "../install.sh"))
 
   # Reconstruct the exact sorted manifest, without trusting any paths in it.
   values = { version: tag.delete_prefix("v") }
-  expected = %w[darwin_amd64 darwin_arm64 linux_amd64 linux_arm64].map do |target|
+  expected = %w[darwin_arm64 linux_amd64 linux_arm64].map do |target|
     name = "clit_#{tag}_#{target}.tar.gz"
     digest = Digest::SHA256.file(File.join(dir, name)).hexdigest
     values[target.to_sym] = digest
@@ -80,7 +80,7 @@ class Tap
 
     pr = api("pulls?state=open&head=zeromask1337:#{branch}&base=master").first
     pr ||= api("pulls", "POST", title: title, head: branch, base: "master",
-               body: "Verified all four archives against the signed checksums for " \
+               body: "Verified all three archives against the signed checksums for " \
                      "https://github.com/zeromask1337/clit/releases/tag/#{tag}.")
     pr.fetch("html_url")
   end

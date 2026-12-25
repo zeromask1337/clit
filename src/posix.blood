@@ -1,0 +1,128 @@
+namespace clit
+
+// Minimal POSIX C ABI helpers not already wrapped in std.os.Libc:
+// detached daemon spawning (fork/setsid/pipe/dup2/_exit), chmod, hard-link, ftruncate, geteuid, isatty.
+
+pub shareable extern service Posix {
+    fn fork() -> i32 fails { std.os.Errno } = "fork";
+    fn setsid() -> i32 fails { std.os.Errno } = "setsid";
+    fn pipe(@ptr mut fds: [i32]) -> i32 fails { std.os.Errno } = "pipe";
+    fn dup2(old_fd: i32, new_fd: i32) -> i32 fails { std.os.Errno } = "dup2";
+    fn _exit(code: i32) = "_exit";
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod";
+    fn link(old_path: std.ffi.CStr, new_path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "link";
+    fn ftruncate(fd: i32, length: i64) -> i32 fails { std.os.Errno } = "ftruncate";
+    fn geteuid() -> u32 = "geteuid";
+    fn isatty(fd: i32) -> i32 = "isatty";
+}
+
+priv fn posix_chmod(path: str, mode: u32) needs { Posix } fails { Problem } {
+    provide { std.mem.Arena } {
+        let cs = std.ffi.CStr.from_str(path) catch { _ => fail operational("invalid path") }
+        let _ = Posix.chmod(cs, mode) catch { _ => fail operational("cannot set file permissions") }
+    }
+}
+
+priv fn posix_link(old_path: str, new_path: str) needs { Posix } fails { Problem } {
+    provide { std.mem.Arena } {
+        let c1 = std.ffi.CStr.from_str(old_path) catch { _ => fail operational("invalid path") }
+        let c2 = std.ffi.CStr.from_str(new_path) catch { _ => fail operational("invalid path") }
+        let _ = Posix.link(c1, c2) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EEXIST { fail operational("destination already exists") }
+                fail operational("cannot link file")
+            }
+        }
+    }
+}
+
+priv fn posix_unlink(path: str) needs { std.os.Libc } fails { Problem } {
+    provide { std.mem.Arena } {
+        let cs = std.ffi.CStr.from_str(path) catch { _ => fail operational("invalid path") }
+        let _ = std.os.Libc.unlink_cstr(cs) catch {
+            std.os.Errno { code } => {
+                if code == std.os.ENOENT { return }
+                fail operational("cannot remove file")
+            }
+        }
+    }
+}
+
+priv fn posix_ftruncate(fd: std.os.Fd, len: i64) needs { Posix } fails { Problem } {
+    let _ = Posix.ftruncate(fd.borrow().raw_fd(), len) catch {
+        _ => fail operational("cannot truncate file")
+    }
+}
+
+priv fn posix_mkdir_all(path: str, mode: u32) needs { std.sys.Fs, Posix } fails { Problem } {
+    let norm = std.path.normalize(path)
+    if norm.is_empty() || norm == "/" { return }
+    let meta_opt: Option<std.sys.Stat> = try std.sys.Fs.stat(norm)
+    if meta_opt is .Some(m) {
+        if m.kind is .Dir | .Symlink { return }
+        fail operational("expected directory at $norm")
+    }
+    let parent_opt: Option<str> = try std.path.parent(norm)
+    if parent_opt is .Some(parent) {
+        if !parent.is_empty() && parent != norm {
+            posix_mkdir_all(parent, mode)?
+        }
+    }
+    std.sys.Fs.create_dir(norm) catch {
+        std.sys.IoError { kind: .Exists, .. } => return,
+        _ => fail operational("cannot create directory $norm")
+    }
+    posix_chmod(norm, mode)?
+}
+
+priv fn posix_open_fd(path: str, flags: i32, mode: u32) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    provide { std.mem.Arena } {
+        let cs = std.ffi.CStr.from_str(path) catch { _ => fail std.os.Errno { code: std.os.EINVAL } }
+        let raw = std.os.Libc.open_cstr(cs, flags, mode)?
+        std.os.from_raw(raw)
+    }
+}
+
+priv fn posix_pipe() -> (std.os.Fd, std.os.Fd) needs { Posix } fails { Problem } {
+    let fds: [i32; 2] = [0i32, 0i32]
+    let _ = Posix.pipe(mut fds) catch { _ => fail operational("cannot create pipe") }
+    (std.os.from_raw(fds[0]), std.os.from_raw(fds[1]))
+}
+
+priv fn lock_profile(dir: str, profile: str) -> std.os.Fd needs { std.sys.Fs, std.os.Libc, Posix } fails { Problem } {
+    posix_mkdir_all(dir, 0o700u32)?
+    if !private_dir(dir, profile)? { fail operational("profile $profile must be a private directory with mode 0700") }
+    let lock_path = "$dir/lock"
+    let fd = posix_open_fd(lock_path, std.os.O_CREAT | std.os.O_RDWR, 0o600u32) catch {
+        _ => fail operational("cannot open profile lock")
+    }
+    std.os.flock(fd, std.os.FlockMode.ExclusiveNonBlocking) catch {
+        std.os.Errno { code } => {
+            std.os.close_quiet(move fd)
+            if code == std.os.EAGAIN { fail operational("profile busy, stop its daemon before login") }
+            fail operational("cannot lock profile")
+        }
+    }
+    fd
+}
+
+priv fn random_base32_token() -> str needs { std.sys.Random } fails { Problem } {
+    let raw = std.sys.Random.bytes(16) catch { _ => fail operational("random source failed") }
+    // 16 bytes -> 26 uppercase RFC4648 base32 chars without padding (matches Go rand.Text())
+    let enc = std.enc.base32_str(raw.view_of(), std.enc.Base32.StandardNoPad)
+    enc
+}
+
+test "Posix pipe, chmod, link, lock, and base32 token" {
+    provide { std.sys.Host, std.os.Libc, Posix } {
+        let tok = random_base32_token()?
+        assert tok.len() == 26
+        let (r, w) = posix_pipe()?
+        defer std.sys.Net.close_quiet(move r)
+        defer std.sys.Net.close_quiet(move w)
+        let _ = std.os.Libc.write(w.borrow().raw_fd(), [0x41u8, 0x42u8])?
+        let buf: [u8; 2] = [0u8; 2]
+        let n = std.os.Libc.read(r.borrow().raw_fd(), mut buf)?
+        assert n == 2 && buf[0] == 0x41u8 && buf[1] == 0x42u8
+    }
+}

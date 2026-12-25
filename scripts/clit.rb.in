@@ -9,11 +9,6 @@ class Clit < Formula
       url "https://github.com/zeromask1337/clit/releases/download/v%{version}/clit_v%{version}_darwin_arm64.tar.gz"
       sha256 "%{darwin_arm64}"
     end
-
-    on_intel do
-      url "https://github.com/zeromask1337/clit/releases/download/v%{version}/clit_v%{version}_darwin_amd64.tar.gz"
-      sha256 "%{darwin_amd64}"
-    end
   end
 
   on_linux do

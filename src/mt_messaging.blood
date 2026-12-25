@@ -1,0 +1,758 @@
+namespace clit
+
+// Messaging, directory, search, scheduled messages, drafts, bulk ops, and bot test flows.
+
+priv fn write_reply_to(mut w: TlWriter, reply_to: i32, topic: i32) {
+    let msg_id = if reply_to > 0i32 { reply_to } else { topic }
+    let flags: u32 = if topic > 0i32 && reply_to > 0i32 && reply_to != topic { 1u32 } else { 0u32 }
+    w.u32(CT_INPUT_REPLY_TO_MESSAGE)
+    w.u32(flags)
+    w.i32(msg_id)
+    if (flags & 1u32) != 0u32 { w.i32(topic) }
+}
+
+priv fn mt_get_raw_msg(mut c: MtClient, p: PeerInfo, id: i32, timeout_ns: u64) -> TlObj
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    if p.kind is "channel" | "supergroup" {
+        w.u32(FN_CHANNELS_GET_MESSAGES)
+        write_input_channel(mut w, p)
+    } else {
+        w.u32(FN_MESSAGES_GET_MESSAGES)
+    }
+    w.vec_hdr(1)
+    w.u32(CT_INPUT_MESSAGE_ID)
+    w.i32(id)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities(res.objs("users"), res.objs("chats"))
+    for m in res.objs("messages") {
+        if m.cid != CT_MESSAGE_EMPTY && m.i32("id") == id {
+            return m.clone()
+        }
+    }
+    fail operational("message $id not found")
+}
+
+priv struct FolderRule {
+    contacts: bool = false
+    non_contacts: bool = false
+    groups: bool = false
+    channels: bool = false
+    bots: bool = false
+    exclude_muted: bool = false
+    exclude_read: bool = false
+    exclude_archived: bool = false
+    include_ids: Vec<i64> = []
+    exclude_ids: Vec<i64> = []
+}
+
+priv fn raw_input_peer_id(o: TlObj, self_id: i64) -> i64 {
+    if o.cid == CT_INPUT_PEER_SELF { return self_id }
+    if o.cid == CT_INPUT_PEER_USER { return o.i64("user_id") }
+    if o.cid == CT_INPUT_PEER_CHAT { return -o.i64("chat_id") }
+    if o.cid == CT_INPUT_PEER_CHANNEL { return -1_000_000_000_000 - o.i64("channel_id") }
+    0
+}
+
+priv fn load_folder_rule(mut c: MtClient, folder_id: i32, timeout_ns: u64) -> FolderRule
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let wg = TlWriter.new()
+    wg.u32(FN_MESSAGES_GET_DIALOG_FILTERS)
+    let res = c.invoke(wg.buf.view_of(), timeout_ns)?
+    let self_id: i64 = match c.self_peer { .Some(sp) => sp.id, .None => 0 }
+    for f in res.objs("filters") {
+        if f.i32("id") != folder_id { continue }
+        if !(f.cid is CT_DIALOG_FILTER | CT_DIALOG_FILTER_CHATLIST) { continue }
+        let inc: Vec<i64> = []
+        for o in f.objs("pinned_peers") {
+            let id = raw_input_peer_id(o, self_id)
+            if id != 0 && !inc.contains(id) { inc.push(id) }
+        }
+        for o in f.objs("include_peers") {
+            let id = raw_input_peer_id(o, self_id)
+            if id != 0 && !inc.contains(id) { inc.push(id) }
+        }
+        let exc: Vec<i64> = []
+        for o in f.objs("exclude_peers") {
+            let id = raw_input_peer_id(o, self_id)
+            if id != 0 && !exc.contains(id) { exc.push(id) }
+        }
+        return FolderRule {
+            contacts: f.bool("contacts"),
+            non_contacts: f.bool("non_contacts"),
+            groups: f.bool("groups"),
+            channels: f.bool("channels") || f.bool("broadcasts"),
+            bots: f.bool("bots"),
+            exclude_muted: f.bool("exclude_muted"),
+            exclude_read: f.bool("exclude_read"),
+            exclude_archived: f.bool("exclude_archived"),
+            include_ids: move inc,
+            exclude_ids: move exc,
+        }
+    }
+    fail operational("folder $folder_id not found")
+}
+
+priv fn folder_matches(rule: FolderRule, p: PeerInfo, muted: bool, unread: bool, archived: bool) -> bool {
+    if rule.include_ids.contains(p.id) { return true }
+    if rule.exclude_ids.contains(p.id) { return false }
+    if rule.exclude_archived && archived { return false }
+    if rule.exclude_muted && muted { return false }
+    if rule.exclude_read && !unread { return false }
+    if p.kind == "bot" { return rule.bots }
+    if p.kind == "channel" { return rule.channels }
+    if p.kind is "group" | "supergroup" { return rule.groups }
+    if p.kind == "user" { return rule.contacts || rule.non_contacts }
+    false
+}
+
+priv fn mt_list_dialogs(mut c: MtClient, query: str, folder: i32, archived: bool, unread_only: bool, cursor: str, limit: i32, timeout_ns: u64) -> (str, str)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let offset_date: i32 = 0i32
+    let offset_id: i32 = 0i32
+    let offset_peer: i64 = 0
+    if !cursor.is_empty() {
+        let parts = cursor.split(":")
+        if parts.len() == 4 && parts[3] == "0" {
+            offset_peer = decimal(parts[0])
+            offset_date = decimal(parts[1]).to_i32()
+            offset_id = decimal(parts[2]).to_i32()
+        }
+    }
+    let rule_opt: Option<FolderRule> = if folder >= 2i32 { .Some(load_folder_rule(mut c, folder, timeout_ns)?) } else { .None }
+    let q_low = std.text.ascii_lower_str(query)
+    let filtering = !q_low.is_empty() || unread_only || rule_opt.is_some()
+    let page_limit = if filtering { 100i32 } else { limit }
+    let max_pages = if filtering { 5i32 } else { 1i32 }
+
+    let items: Vec<str> = []
+    let last_peer: i64 = 0
+    let last_date: i32 = 0i32
+    let last_id: i32 = 0i32
+    let has_more = false
+
+    let deadline = std.sys.Clock.now() + timeout_ns
+    for _page in 0..max_pages {
+        let now = std.sys.Clock.now()
+        if now + 1_500_000_000 >= deadline { break }
+        let rem = deadline - now
+        let flags: u32 = 0u32
+        if archived { flags = flags | 2u32 }
+        let w = TlWriter.new()
+        w.u32(FN_MESSAGES_GET_DIALOGS)
+        w.u32(flags)
+        if archived { w.i32(1i32) }
+        w.i32(offset_date)
+        w.i32(offset_id)
+        write_offset_peer(mut w, c, offset_peer)
+        w.i32(page_limit)
+        w.i64(0)
+        let res = c.invoke(w.buf.view_of(), rem)?
+        c.ingest_entities(res.objs("users"), res.objs("chats"))
+
+        let msg_dates: Map<str, i32> = Map.new()
+        for m in res.objs("messages") {
+            let mpid = tl_peer_id(m.obj("peer_id"))
+            msg_dates.insert("$mpid:${m.i32("id")}", m.i32("date"))
+        }
+        let page_seen: i32 = 0i32
+        for d in res.objs("dialogs") {
+            if d.cid != CT_DIALOG { continue }
+            page_seen += 1i32
+            let pid = tl_peer_id(d.obj("peer"))
+            let top_msg = d.i32("top_message")
+            let ucnt = d.i32("unread_count")
+            let umark = d.bool("unread_mark")
+            let md_opt: Option<i32> = try msg_dates.get("$pid:$top_msg")
+            let md = md_opt ?? 0i32
+            last_peer = pid
+            last_date = md
+            last_id = top_msg
+            let is_unread = ucnt > 0i32 || umark
+            if unread_only && !is_unread { continue }
+            let p_opt: Option<PeerInfo> = try c.peers.get(pid)
+            let p = p_opt ?? PeerInfo { id: pid, kind: "user" }
+            p.last_id = top_msg
+            p.last_date = md
+            p.unread = ucnt
+            p.unread_mark = umark
+            p.mentions = d.i32("unread_mentions_count")
+            p.pinned = d.bool("pinned")
+            p.archived = d.i32("folder_id") == 1i32
+            let ns = d.obj("notify_settings")
+            p.mute_until = ns.i32("mute_until")
+            if rule_opt is .Some(rule) {
+                if !folder_matches(rule, p, p.mute_until > 0i32, is_unread, p.archived) { continue }
+            }
+            if !q_low.is_empty() {
+                let nl = std.text.ascii_lower_str(p.name)
+                let ul = std.text.ascii_lower_str(p.username)
+                if !nl.contains(q_low) && !ul.contains(q_low) { continue }
+            }
+            items.push(p.to_json())
+            if items.len().to_i32() >= limit { break }
+        }
+        has_more = page_seen >= page_limit
+        if items.len().to_i32() >= limit || !has_more || last_peer == 0 || last_date <= 0i32 || last_id <= 0i32 {
+            break
+        }
+        offset_peer = last_peer
+        offset_date = last_date
+        offset_id = last_id
+    }
+    let next = if has_more && last_peer != 0 && last_date > 0i32 && last_id > 0i32 {
+        "$last_peer:$last_date:$last_id:0"
+    } else { "" }
+    ("[${std.text.join(items, ",")}]", move next)
+}
+
+priv fn mt_contacts(mut c: MtClient, query: str, offset: i32, limit: i32, timeout_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    w.u32(FN_CONTACTS_GET_CONTACTS)
+    w.i64(0)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities(res.objs("users"), [])
+    let q_low = std.text.ascii_lower_str(query)
+    let matched: Vec<str> = []
+    let skipped: i32 = 0i32
+    for u in res.objs("users") {
+        let .Some(p) = peer_from_user(u) else { continue }
+        if !q_low.is_empty() {
+            let nl = std.text.ascii_lower_str(p.name)
+            let ul = std.text.ascii_lower_str(p.username)
+            if !nl.contains(q_low) && !ul.contains(q_low) { continue }
+        }
+        if skipped < offset { skipped += 1i32; continue }
+        matched.push(p.to_json())
+        if matched.len().to_i32() >= limit { break }
+    }
+    "[${std.text.join(matched, ",")}]"
+}
+
+priv fn mt_find(mut c: MtClient, query: str, limit: i32, timeout_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    w.u32(FN_CONTACTS_SEARCH)
+    w.u32(0u32)
+    w.str(query)
+    w.i32(limit)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities(res.objs("users"), res.objs("chats"))
+    let seen: Vec<i64> = []
+    let items: Vec<str> = []
+    for list_key in ["my_results", "results"] {
+        for pr in res.objs(list_key) {
+            let pid = tl_peer_id(pr)
+            if pid == 0 || seen.contains(pid) { continue }
+            seen.push(pid)
+            let p_opt: Option<PeerInfo> = try c.peers.get(pid)
+            if p_opt is .Some(p) { items.push(p.to_json()) }
+            if items.len().to_i32() >= limit { break }
+        }
+    }
+    "[${std.text.join(items, ",")}]"
+}
+
+priv fn mt_messages(
+    mut c: MtClient,
+    p: PeerInfo,
+    query: str,
+    filter: str,
+    from_peer: Option<PeerInfo>,
+    topic: i32,
+    before: i32,
+    after: i32,
+    min_date: i32,
+    max_date: i32,
+    limit: i32,
+    timeout_ns: u64,
+) -> (str, Vec<TlObj>)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let use_search = !query.is_empty() || !filter.is_empty() || from_peer.is_some() || min_date > 0i32 || max_date > 0i32
+    let w = TlWriter.new()
+    if use_search {
+        let flags: u32 = 0u32
+        if from_peer.is_some() { flags = flags | 1u32 }
+        if topic > 0i32 { flags = flags | 2u32 }
+        w.u32(FN_MESSAGES_SEARCH)
+        w.u32(flags)
+        write_input_peer(mut w, p)
+        w.str(query)
+        if from_peer is .Some(fp) { write_input_peer(mut w, fp) }
+        if topic > 0i32 { w.i32(topic) }
+        write_input_filter(mut w, filter)
+        w.i32(min_date)
+        w.i32(max_date)
+        w.i32(if after > 0i32 { after } else { before })
+        w.i32(if after > 0i32 { -limit } else { 0i32 })
+        w.i32(limit)
+        w.i32(0i32)
+        w.i32(after)
+        w.i64(0)
+    } else if topic > 0i32 {
+        w.u32(FN_MESSAGES_GET_REPLIES)
+        write_input_peer(mut w, p)
+        w.i32(topic)
+        w.i32(if after > 0i32 { after } else { before })
+        w.i32(0i32)
+        w.i32(if after > 0i32 { -limit } else { 0i32 })
+        w.i32(limit)
+        w.i32(0i32)
+        w.i32(after)
+        w.i64(0)
+    } else {
+        w.u32(FN_MESSAGES_GET_HISTORY)
+        write_input_peer(mut w, p)
+        w.i32(if after > 0i32 { after } else { before })
+        w.i32(0i32)
+        w.i32(if after > 0i32 { -limit } else { 0i32 })
+        w.i32(limit)
+        w.i32(0i32)
+        w.i32(after)
+        w.i64(0)
+    }
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities(res.objs("users"), res.objs("chats"))
+    let raw_msgs: Vec<TlObj> = []
+    let items: Vec<str> = []
+    for m in res.objs("messages") {
+        if m.cid == CT_MESSAGE_EMPTY { continue }
+        items.push(tl_message_to_json(m, c))
+        raw_msgs.push(m.clone())
+    }
+    ("[${std.text.join(items, ",")}]", move raw_msgs)
+}
+
+priv fn mt_search_all(
+    mut c: MtClient,
+    query: str,
+    filter: str,
+    search_type: str,
+    folder: i32,
+    archived: bool,
+    min_date: i32,
+    max_date: i32,
+    cursor: str,
+    limit: i32,
+    timeout_ns: u64,
+) -> (str, str)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let offset_rate: i32 = 0i32
+    let offset_peer: i64 = 0
+    let offset_id: i32 = 0i32
+    if !cursor.is_empty() {
+        let parts = cursor.split(":")
+        if parts.len() == 4 && parts[0] == "s" {
+            offset_peer = decimal(parts[1])
+            offset_rate = decimal(parts[2]).to_i32()
+            offset_id = decimal(parts[3]).to_i32()
+        }
+    }
+    let rule_opt: Option<FolderRule> = if folder >= 2i32 { .Some(load_folder_rule(mut c, folder, timeout_ns)?) } else { .None }
+    let flags: u32 = 0u32
+    if archived { flags = flags | 1u32 }
+    if search_type == "channels" { flags = flags | 2u32 }
+    if search_type == "groups" { flags = flags | 4u32 }
+    if search_type == "users" { flags = flags | 8u32 }
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_SEARCH_GLOBAL)
+    w.u32(flags)
+    if archived { w.i32(1i32) }
+    w.str(query)
+    write_input_filter(mut w, filter)
+    w.i32(min_date)
+    w.i32(max_date)
+    w.i32(offset_rate)
+    write_offset_peer(mut w, c, offset_peer)
+    w.i32(offset_id)
+    w.i32(limit)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities(res.objs("users"), res.objs("chats"))
+    let next_rate = res.i32("next_rate")
+    let items: Vec<str> = []
+    let last_peer: i64 = 0
+    let last_id: i32 = 0i32
+    for m in res.objs("messages") {
+        if m.cid == CT_MESSAGE_EMPTY { continue }
+        let chat_id = tl_peer_id(m.obj("peer_id"))
+        last_peer = chat_id
+        last_id = m.i32("id")
+        if rule_opt is .Some(rule) {
+            let p_opt: Option<PeerInfo> = try c.peers.get(chat_id)
+            let p = p_opt ?? PeerInfo { id: chat_id, kind: "user" }
+            if !folder_matches(rule, p, false, true, archived) { continue }
+        }
+        items.push(tl_message_to_json(m, c))
+    }
+    let next = if items.len().to_i32() >= limit && last_peer != 0 && last_id > 0i32 {
+        "s:$last_peer:$next_rate:$last_id"
+    } else { "" }
+    ("[${std.text.join(items, ",")}]", move next)
+}
+
+priv fn mt_send_text(
+    mut c: MtClient,
+    p: PeerInfo,
+    text_raw: str,
+    format: str,
+    reply_to: i32,
+    topic: i32,
+    silent: bool,
+    no_preview: bool,
+    schedule_date: i32,
+    timeout_ns: u64,
+) -> i32
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let (text, entities) = parse_markup(text_raw, format)?
+    let flags: u32 = 0u32
+    let has_reply = reply_to > 0i32 || topic > 0i32
+    if has_reply { flags = flags | 1u32 }
+    if no_preview { flags = flags | 2u32 }
+    if !entities.is_empty() { flags = flags | 8u32 }
+    if silent { flags = flags | 32u32 }
+    if schedule_date > 0i32 { flags = flags | 1024u32 }
+    let rid = random_i64()?
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_SEND_MESSAGE)
+    w.u32(flags)
+    write_input_peer(mut w, p)
+    if has_reply { write_reply_to(mut w, reply_to, topic) }
+    w.str(text)
+    w.i64(rid)
+    if !entities.is_empty() { write_tl_entities(mut w, entities) }
+    if schedule_date > 0i32 { w.i32(schedule_date) }
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    extract_sent_msg_id(res, rid)
+}
+
+priv fn mt_edit_text(
+    mut c: MtClient,
+    p: PeerInfo,
+    msg_id: i32,
+    text_raw: str,
+    format: str,
+    no_preview: bool,
+    timeout_ns: u64,
+) needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let (text, entities) = parse_markup(text_raw, format)?
+    let flags: u32 = 2048u32 // bit 11 = message
+    if no_preview { flags = flags | 2u32 }
+    if !entities.is_empty() { flags = flags | 8u32 }
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_EDIT_MESSAGE)
+    w.u32(flags)
+    write_input_peer(mut w, p)
+    w.i32(msg_id)
+    w.str(text)
+    if !entities.is_empty() { write_tl_entities(mut w, entities) }
+    let _ = c.invoke(w.buf.view_of(), timeout_ns)?
+}
+
+priv fn mt_forward(
+    mut c: MtClient,
+    from: PeerInfo,
+    to: PeerInfo,
+    msg_id: i32,
+    topic: i32,
+    silent: bool,
+    timeout_ns: u64,
+) -> i32 needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let flags: u32 = 0u32
+    if silent { flags = flags | 32u32 }
+    if topic > 0i32 { flags = flags | 512u32 }
+    let rid = random_i64()?
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_FORWARD_MESSAGES)
+    w.u32(flags)
+    write_input_peer(mut w, from)
+    w.vec_hdr(1)
+    w.i32(msg_id)
+    w.vec_hdr(1)
+    w.i64(rid)
+    write_input_peer(mut w, to)
+    if topic > 0i32 { w.i32(topic) }
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    extract_sent_msg_id(res, rid)
+}
+
+priv fn mt_delete(mut c: MtClient, p: PeerInfo, msg_id: i32, revoke: bool, timeout_ns: u64)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    if p.kind is "channel" | "supergroup" {
+        if !revoke { fail usage("channel and supergroup deletes require --revoke") }
+        w.u32(FN_CHANNELS_DELETE_MESSAGES)
+        write_input_channel(mut w, p)
+        w.vec_hdr(1)
+        w.i32(msg_id)
+    } else {
+        w.u32(FN_MESSAGES_DELETE_MESSAGES)
+        w.u32(if revoke { 1u32 } else { 0u32 })
+        w.vec_hdr(1)
+        w.i32(msg_id)
+    }
+    let _ = c.invoke(w.buf.view_of(), timeout_ns)?
+}
+
+priv fn mt_react(mut c: MtClient, p: PeerInfo, msg_id: i32, emoji: str, timeout_ns: u64) -> TlObj
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_SEND_REACTION)
+    w.u32(1u32) // bit 0 = reaction
+    write_input_peer(mut w, p)
+    w.i32(msg_id)
+    if emoji.is_empty() {
+        w.vec_hdr(0)
+    } else {
+        w.vec_hdr(1)
+        w.u32(CT_REACTION_EMOJI)
+        w.str(emoji)
+    }
+    c.invoke(w.buf.view_of(), timeout_ns)?
+}
+
+priv fn mt_pin(mut c: MtClient, p: PeerInfo, msg_id: i32, unpin: bool, silent: bool, timeout_ns: u64)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let flags: u32 = 0u32
+    if silent { flags = flags | 1u32 }
+    if unpin { flags = flags | 2u32 }
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_UPDATE_PINNED_MESSAGE)
+    w.u32(flags)
+    write_input_peer(mut w, p)
+    w.i32(msg_id)
+    let _ = c.invoke(w.buf.view_of(), timeout_ns)?
+}
+
+priv fn mt_read_history(mut c: MtClient, p: PeerInfo, max_id: i32, timeout_ns: u64)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    if p.kind is "channel" | "supergroup" {
+        w.u32(FN_CHANNELS_READ_HISTORY)
+        write_input_channel(mut w, p)
+        w.i32(max_id)
+    } else {
+        w.u32(FN_MESSAGES_READ_HISTORY)
+        write_input_peer(mut w, p)
+        w.i32(max_id)
+    }
+    let _ = c.invoke(w.buf.view_of(), timeout_ns)?
+}
+
+priv fn mt_mark_unread(mut c: MtClient, p: PeerInfo, timeout_ns: u64)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_MARK_DIALOG_UNREAD)
+    w.u32(1u32) // bit 0 = unread
+    w.u32(CT_INPUT_DIALOG_PEER)
+    write_input_peer(mut w, p)
+    let _ = c.invoke(w.buf.view_of(), timeout_ns)?
+}
+
+priv fn mt_mute(mut c: MtClient, p: PeerInfo, mute: bool, timeout_ns: u64)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    w.u32(FN_ACCOUNT_UPDATE_NOTIFY_SETTINGS)
+    w.u32(CT_INPUT_NOTIFY_PEER)
+    write_input_peer(mut w, p)
+    w.u32(CT_INPUT_PEER_NOTIFY_SETTINGS)
+    w.u32(4u32) // bit 2 = mute_until
+    w.i32(if mute { 2147483647i32 } else { 0i32 })
+    let _ = c.invoke(w.buf.view_of(), timeout_ns)?
+}
+
+priv fn mt_archive(mut c: MtClient, p: PeerInfo, archive: bool, timeout_ns: u64)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    w.u32(FN_FOLDERS_EDIT_PEER_FOLDERS)
+    w.vec_hdr(1)
+    w.u32(CT_INPUT_FOLDER_PEER)
+    write_input_peer(mut w, p)
+    w.i32(if archive { 1i32 } else { 0i32 })
+    let _ = c.invoke(w.buf.view_of(), timeout_ns)?
+}
+
+priv fn mt_join_leave(mut c: MtClient, p: PeerInfo, join: bool, timeout_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    if join {
+        if !(p.kind is "channel" | "supergroup") { fail usage("join requires a channel or supergroup") }
+        w.u32(FN_CHANNELS_JOIN_CHANNEL)
+        w.u32(0u32)
+        write_input_channel(mut w, p)
+        let res = c.invoke(w.buf.view_of(), timeout_ns) catch {
+            err => {
+                if rpc_error_from_problem(err) is .Some(re) {
+                    if re.kind == "INVITE_REQUEST_SENT" { return "pending" }
+                }
+                fail err
+            }
+        }
+        if res.cid == CT_MESSAGES_CHAT_INVITE_JOIN_RESULT_WEB_VIEW {
+            fail operational("joining this chat requires completing a web view in Telegram")
+        }
+        return "joined"
+    }
+    if p.kind is "channel" | "supergroup" {
+        w.u32(FN_CHANNELS_LEAVE_CHANNEL)
+        write_input_channel(mut w, p)
+    } else if p.kind == "group" {
+        w.u32(FN_MESSAGES_DELETE_CHAT_USER)
+        w.u32(0u32)
+        w.i64(-p.id)
+        w.u32(CT_INPUT_USER_SELF)
+    } else {
+        fail usage("leave requires a group, supergroup or channel")
+    }
+    let _ = c.invoke(w.buf.view_of(), timeout_ns)?
+    "left"
+}
+
+priv fn mt_invite_check_or_join(mut c: MtClient, link_str: str, join: bool, timeout_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let (base, params) = link(link_str)?
+    let hash = if base == "tg://join" && params.len() == 1 {
+        params.get("invite") ?? ""
+    } else {
+        base.strip_prefix("t.me/+") ?? base.strip_prefix("t.me/joinchat/") ?? ""
+    }
+    let wc = TlWriter.new()
+    wc.u32(FN_MESSAGES_CHECK_CHAT_INVITE)
+    wc.str(hash)
+    let chk = c.invoke(wc.buf.view_of(), timeout_ns)?
+    if chk.cid == CT_CHAT_INVITE_ALREADY {
+        let ch = chk.obj("chat")
+        if peer_from_chat(ch) is .Some(p) {
+            return "{\"title\":${std.json.encode(p.name)},\"status\":\"already\",\"chat\":${p.id}}"
+        }
+        return "{\"status\":\"already\"}"
+    }
+    if !join {
+        if chk.cid == CT_CHAT_INVITE_PEEK {
+            let ch = chk.obj("chat")
+            if peer_from_chat(ch) is .Some(p) {
+                return "{\"title\":${std.json.encode(p.name)},\"status\":\"peek\",\"chat\":${p.id}}"
+            }
+        }
+        let title = chk.str("title")
+        let status = if chk.has("subscription_pricing") { "paid" }
+            else if chk.bool("request_needed") { "request_needed" }
+            else { "joinable" }
+        return "{\"title\":${std.json.encode(title)},\"status\":${std.json.encode(status)}}"
+    }
+    if chk.has("subscription_pricing") {
+        fail operational("paid invitations require the Telegram client")
+    }
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_IMPORT_CHAT_INVITE)
+    w.str(hash)
+    let res = c.invoke(w.buf.view_of(), timeout_ns) catch {
+        err => {
+            if rpc_error_from_problem(err) is .Some(re) {
+                if re.kind == "INVITE_REQUEST_SENT" {
+                    return "{\"status\":\"pending\"}"
+                }
+            }
+            fail err
+        }
+    }
+    if res.cid == CT_MESSAGES_CHAT_INVITE_JOIN_RESULT_WEB_VIEW {
+        fail operational("joining this chat requires completing a web view in Telegram")
+    }
+    let upd = res.obj("updates")
+    c.ingest_entities(upd.objs("users"), upd.objs("chats"))
+    let chat_id: i64 = 0
+    let title = ""
+    for ch in upd.objs("chats") {
+        if peer_from_chat(ch) is .Some(p) {
+            chat_id = p.id
+            title = p.name
+            break
+        }
+    }
+    let out = "{\"status\":\"joined\""
+    if !title.is_empty() { out.push(",\"title\":${std.json.encode(title)}") }
+    if chat_id != 0 { out.push(",\"chat\":$chat_id") }
+    out.push("}")
+    out
+}
+
+priv fn mt_draft_get(mut c: MtClient, p: PeerInfo, timeout_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_GET_PEER_DIALOGS)
+    w.vec_hdr(1)
+    w.u32(CT_INPUT_DIALOG_PEER)
+    write_input_peer(mut w, p)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    for d in res.objs("dialogs") {
+        let dr = d.obj("draft")
+        if dr.cid == CT_DRAFT_MESSAGE {
+            let text = dr.str("message")
+            let date = dr.i32("date")
+            let no_prev = dr.bool("no_webpage")
+            let (_, rto) = tl_message_topic_reply(dr)
+            let has_m = dr.has("media")
+            let out = "{\"present\":true"
+            if !text.is_empty() { out.push(",\"text\":${std.json.encode(text)}") }
+            if date != 0i32 { out.push(",\"date\":$date") }
+            if no_prev { out.push(",\"no_preview\":true") }
+            if rto != 0i32 { out.push(",\"reply_to\":$rto") }
+            if has_m { out.push(",\"has_media\":true") }
+            out.push("}")
+            return out
+        }
+    }
+    "{\"present\":false}"
+}
+
+priv fn mt_draft_save(mut c: MtClient, p: PeerInfo, text_raw: str, format: str, reply_to: i32, no_preview: bool, timeout_ns: u64)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let (text, entities): (str, Vec<MsgEntity>) = if text_raw.is_empty() { ("", []) } else { parse_markup(text_raw, format)? }
+    let flags: u32 = 0u32
+    if no_preview { flags = flags | 2u32 }
+    if !entities.is_empty() { flags = flags | 8u32 }
+    if reply_to > 0i32 { flags = flags | 16u32 }
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_SAVE_DRAFT)
+    w.u32(flags)
+    if reply_to > 0i32 { write_reply_to(mut w, reply_to, 0i32) }
+    write_input_peer(mut w, p)
+    w.str(text)
+    if !entities.is_empty() { write_tl_entities(mut w, entities) }
+    let _ = c.invoke(w.buf.view_of(), timeout_ns)?
+}
+
+priv fn mt_wait_incoming(
+    mut c: MtClient,
+    mut bus: EventBus,
+    p: PeerInfo,
+    sender: i64,
+    topic: i32,
+    after: i32,
+    expect: str,
+    timeout_ns: u64,
+) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let sub_id = bus.subscribe(p.id, sender, false)
+    defer bus.unsubscribe(sub_id)
+    let cur_after = after
+    if cur_after == 0i32 {
+        let (_, hist) = mt_messages(mut c, p, "", "", .None, topic, 0i32, 0i32, 0i32, 0i32, 1i32, 5_000_000_000)?
+        if !hist.is_empty() { cur_after = hist[0].i32("id") }
+    }
+    let deadline = std.sys.Clock.now() + timeout_ns
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail operational("timeout waiting for an incoming message") }
+        let rem_ms = std.num.clamp(((deadline - now) / 1_000_000).to_i64(), 10, 500).to_i32()
+        let batches = c.conn.poll_updates(rem_ms) catch { _ => [] }
+        for b in move batches { c.dispatch_updates(b, mut bus) }
+        let (evs, _) = bus.drain(sub_id)
+        for ev in evs {
+            if ev.out || ev.service || ev.id <= cur_after { continue }
+            if topic > 0i32 && ev.topic != topic { continue }
+            if !expect.is_empty() && !ev.text.contains(expect) { continue }
+            return ev.json_msg.clone()
+        }
+    }
+}

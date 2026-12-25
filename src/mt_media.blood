@@ -1,0 +1,638 @@
+namespace clit
+
+// Media uploads (document/photo/voice/album), chunked downloads (with FILE_MIGRATE),
+// polls (create/vote/results/stop), and channel archive posts/media/parts.
+
+priv fn guess_mime(path: str) -> str {
+    let low = std.text.ascii_lower_str(path)
+    if low.ends_with(".jpg") || low.ends_with(".jpeg") { "image/jpeg" }
+    else if low.ends_with(".png") { "image/png" }
+    else if low.ends_with(".gif") { "image/gif" }
+    else if low.ends_with(".webp") { "image/webp" }
+    else if low.ends_with(".mp4") { "video/mp4" }
+    else if low.ends_with(".ogg") || low.ends_with(".oga") || low.ends_with(".opus") { "audio/ogg" }
+    else if low.ends_with(".mp3") { "audio/mpeg" }
+    else if low.ends_with(".pdf") { "application/pdf" }
+    else if low.ends_with(".txt") { "text/plain" }
+    else if low.ends_with(".json") { "application/json" }
+    else if low.ends_with(".zip") { "application/zip" }
+    else { "application/octet-stream" }
+}
+
+priv fn path_basename(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' { return path[i + 1..path.len()].clone() }
+    }
+    path.clone()
+}
+
+priv fn mt_upload_bytes(mut c: MtClient, name: str, data: [u8], timeout_ns: u64) -> Vec<u8>
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    if data.len == 0 { fail usage("cannot upload empty file") }
+    let file_id = random_i64()?
+    let is_big = data.len > 10 * 1024 * 1024
+    let part_size: u64 = if is_big { 512 * 1024 } else { 128 * 1024 }
+    let total_parts = (data.len + part_size - 1) / part_size
+    if total_parts > 3999 { fail operational("file exceeds Telegram upload limit") }
+
+    let part_idx: u64 = 0
+    while part_idx < total_parts {
+        let off = part_idx * part_size
+        let end = std.num.min(off + part_size, data.len)
+        let w = TlWriter.new()
+        if is_big {
+            w.u32(FN_UPLOAD_SAVE_BIG_FILE_PART)
+            w.i64(file_id)
+            w.i32(part_idx.to_i32())
+            w.i32(total_parts.to_i32())
+            w.bytes(data[off..end])
+        } else {
+            w.u32(FN_UPLOAD_SAVE_FILE_PART)
+            w.i64(file_id)
+            w.i32(part_idx.to_i32())
+            w.bytes(data[off..end])
+        }
+        let _ = c.invoke(w.buf.view_of(), timeout_ns)?
+        part_idx += 1
+    }
+    let out = TlWriter.new()
+    if is_big {
+        out.u32(CT_INPUT_FILE_BIG)
+        out.i64(file_id)
+        out.i32(total_parts.to_i32())
+        out.str(name)
+    } else {
+        let md5 = std.crypto.md5(data)
+        out.u32(CT_INPUT_FILE)
+        out.i64(file_id)
+        out.i32(total_parts.to_i32())
+        out.str(name)
+        out.str(std.enc.hex_str(md5))
+    }
+    out.buf
+}
+
+priv fn mt_send_file_doc(
+    mut c: MtClient,
+    p: PeerInfo,
+    path: str,
+    caption: str,
+    format: str,
+    reply_to: i32,
+    topic: i32,
+    silent: bool,
+    schedule_date: i32,
+    timeout_ns: u64,
+) -> i32 needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let raw = std.sys.Fs.read_regular_bounded(path, 50 * 1024 * 1024) catch {
+        _ => fail operational("cannot read upload file")
+    }
+    let fname = path_basename(path)
+    let input_file = mt_upload_bytes(mut c, fname, raw.view_of(), timeout_ns)?
+    let (text, entities) = parse_markup(caption, format)?
+    let flags: u32 = 0u32
+    let has_reply = reply_to > 0i32 || topic > 0i32
+    if has_reply { flags = flags | 1u32 }
+    if !entities.is_empty() { flags = flags | 8u32 }
+    if silent { flags = flags | 32u32 }
+    if schedule_date > 0i32 { flags = flags | 1024u32 }
+    let rid = random_i64()?
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_SEND_MEDIA)
+    w.u32(flags)
+    write_input_peer(mut w, p)
+    if has_reply { write_reply_to(mut w, reply_to, topic) }
+    w.u32(CT_INPUT_MEDIA_UPLOADED_DOCUMENT)
+    w.u32(16u32) // bit 4 = force_file
+    w.raw(input_file.view_of())
+    w.str(guess_mime(path))
+    w.vec_hdr(1)
+    w.u32(CT_DOCUMENT_ATTRIBUTE_FILENAME)
+    w.str(fname)
+    w.str(text)
+    w.i64(rid)
+    if !entities.is_empty() { write_tl_entities(mut w, entities) }
+    if schedule_date > 0i32 { w.i32(schedule_date) }
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    extract_sent_msg_id(res, rid)
+}
+
+priv fn mt_send_photo(
+    mut c: MtClient,
+    p: PeerInfo,
+    path: str,
+    caption: str,
+    spoiler: bool,
+    reply_to: i32,
+    topic: i32,
+    silent: bool,
+    timeout_ns: u64,
+) -> i32 needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let raw = std.sys.Fs.read_regular_bounded(path, 10 * 1024 * 1024) catch {
+        _ => fail operational("photos must be valid JPEG or PNG images up to 10 MiB")
+    }
+    let fmt = validate_photo(raw.view_of())?
+    let input_file = mt_upload_bytes(mut c, "photo.$fmt", raw.view_of(), timeout_ns)?
+    let flags: u32 = 0u32
+    let has_reply = reply_to > 0i32 || topic > 0i32
+    if has_reply { flags = flags | 1u32 }
+    if silent { flags = flags | 32u32 }
+    let rid = random_i64()?
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_SEND_MEDIA)
+    w.u32(flags)
+    write_input_peer(mut w, p)
+    if has_reply { write_reply_to(mut w, reply_to, topic) }
+    w.u32(CT_INPUT_MEDIA_UPLOADED_PHOTO)
+    w.u32(if spoiler { 4u32 } else { 0u32 })
+    w.raw(input_file.view_of())
+    w.str(caption)
+    w.i64(rid)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    extract_sent_msg_id(res, rid)
+}
+
+priv fn mt_send_voice(
+    mut c: MtClient,
+    p: PeerInfo,
+    path: str,
+    caption: str,
+    reply_to: i32,
+    topic: i32,
+    silent: bool,
+    timeout_ns: u64,
+) -> i32 needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let raw = std.sys.Fs.read_regular_bounded(path, 50 * 1024 * 1024) catch {
+        _ => fail operational("cannot read voice note file")
+    }
+    let dur = validate_ogg_opus(raw.view_of())?
+    let input_file = mt_upload_bytes(mut c, "voice.ogg", raw.view_of(), timeout_ns)?
+    let flags: u32 = 0u32
+    let has_reply = reply_to > 0i32 || topic > 0i32
+    if has_reply { flags = flags | 1u32 }
+    if silent { flags = flags | 32u32 }
+    let rid = random_i64()?
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_SEND_MEDIA)
+    w.u32(flags)
+    write_input_peer(mut w, p)
+    if has_reply { write_reply_to(mut w, reply_to, topic) }
+    w.u32(CT_INPUT_MEDIA_UPLOADED_DOCUMENT)
+    w.u32(0u32)
+    w.raw(input_file.view_of())
+    w.str("audio/ogg")
+    w.vec_hdr(1)
+    w.u32(CT_DOCUMENT_ATTRIBUTE_AUDIO)
+    w.u32(1024u32) // bit 10 = voice
+    w.i32(dur)
+    w.str(caption)
+    w.i64(rid)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    extract_sent_msg_id(res, rid)
+}
+
+priv fn mt_send_album(
+    mut c: MtClient,
+    p: PeerInfo,
+    paths: Vec<str>,
+    caption: str,
+    spoiler: bool,
+    reply_to: i32,
+    topic: i32,
+    silent: bool,
+    timeout_ns: u64,
+) -> Vec<i32> needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    if paths.len() < 2 || paths.len() > 10 { fail usage("media album requires 2–10 photos") }
+    // Validate all photos upfront
+    let blobs: Vec<(str, Vec<u8>)> = []
+    for path in paths {
+        let raw = std.sys.Fs.read_regular_bounded(path, 10 * 1024 * 1024) catch {
+            _ => fail operational("photos must be valid JPEG or PNG images up to 10 MiB")
+        }
+        let fmt = validate_photo(raw.view_of())?
+        let copy: Vec<u8> = Vec.with_capacity(raw.len())
+        for b in raw.view_of() { copy.push(b) }
+        blobs.push(("photo.$fmt", move copy))
+    }
+    let photo_refs: Vec<(i64, i64, Vec<u8>, i64)> = []
+    for (name, bytes) in blobs {
+        let input_file = mt_upload_bytes(mut c, name, bytes.view_of(), timeout_ns)?
+        let wu = TlWriter.new()
+        wu.u32(FN_MESSAGES_UPLOAD_MEDIA)
+        wu.u32(0u32)
+        write_input_peer(mut wu, p)
+        wu.u32(CT_INPUT_MEDIA_UPLOADED_PHOTO)
+        wu.u32(if spoiler { 4u32 } else { 0u32 })
+        wu.raw(input_file.view_of())
+        let up = c.invoke(wu.buf.view_of(), timeout_ns)?
+        let ph = up.obj("photo")
+        let rid = random_i64()?
+        photo_refs.push((ph.i64("id"), ph.i64("access_hash"), ph.bytes("file_reference"), rid))
+    }
+    let flags: u32 = 0u32
+    let has_reply = reply_to > 0i32 || topic > 0i32
+    if has_reply { flags = flags | 1u32 }
+    if silent { flags = flags | 32u32 }
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_SEND_MULTI_MEDIA)
+    w.u32(flags)
+    write_input_peer(mut w, p)
+    if has_reply { write_reply_to(mut w, reply_to, topic) }
+    w.vec_hdr(photo_refs.len())
+    for idx in 0..photo_refs.len() {
+        let (pid, phash, fref, rid) = photo_refs[idx]
+        w.u32(CT_INPUT_SINGLE_MEDIA)
+        w.u32(0u32)
+        w.u32(CT_INPUT_MEDIA_PHOTO)
+        w.u32(if spoiler { 2u32 } else { 0u32 })
+        w.u32(CT_INPUT_PHOTO)
+        w.i64(pid)
+        w.i64(phash)
+        w.bytes(fref.view_of())
+        w.i64(rid)
+        w.str(if idx == 0 { caption.clone() } else { "" })
+    }
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    let ids: Vec<i32> = []
+    for (_, _, _, rid) in photo_refs {
+        let mid = extract_sent_msg_id(res, rid)
+        if mid > 0i32 { ids.push(mid) }
+    }
+    ids
+}
+
+priv fn build_file_location(m: TlObj) -> (Vec<u8>, i32, i64, i64) fails { Problem } {
+    // Returns (tl_location_bytes, dc_id, size, media_id)
+    if m.bool("noforwards") { fail operational("download disabled by chat or message protection") }
+    let media = m.obj("media")
+    if media.cid == CT_MESSAGE_MEDIA_PHOTO {
+        if media.i32("ttl_seconds") != 0i32 { fail operational("cannot download self-destructing media") }
+        let ph = media.obj("photo")
+        let best_type = ""
+        let best_size: i64 = 0
+        for sz in ph.objs("sizes") {
+            let s: i64 = if sz.cid == CT_PHOTO_SIZE { sz.i32("size").to_i64() }
+                else if sz.cid == CT_PHOTO_SIZE_PROGRESSIVE {
+                    let mx: i64 = 0
+                    for v in sz.i32s("sizes") { if v.to_i64() > mx { mx = v.to_i64() } }
+                    mx
+                } else { 0 }
+            if s > best_size {
+                best_size = s
+                best_type = sz.str("type")
+            }
+        }
+        if best_size <= 0 { fail operational("message has no downloadable photo") }
+        let w = TlWriter.new()
+        w.u32(CT_INPUT_PHOTO_FILE_LOCATION)
+        w.i64(ph.i64("id"))
+        w.i64(ph.i64("access_hash"))
+        w.bytes(ph.bytes("file_reference").view_of())
+        w.str(best_type)
+        return (move w.buf, ph.i32("dc_id"), best_size, ph.i64("id"))
+    }
+    if media.cid == CT_MESSAGE_MEDIA_DOCUMENT {
+        if media.i32("ttl_seconds") != 0i32 { fail operational("cannot download self-destructing media") }
+        let doc = media.obj("document")
+        let sz = doc.i64("size")
+        if sz <= 0 { fail operational("message has no downloadable document") }
+        let w = TlWriter.new()
+        w.u32(CT_INPUT_DOCUMENT_FILE_LOCATION)
+        w.i64(doc.i64("id"))
+        w.i64(doc.i64("access_hash"))
+        w.bytes(doc.bytes("file_reference").view_of())
+        w.str("")
+        return (move w.buf, doc.i32("dc_id"), sz, doc.i64("id"))
+    }
+    fail operational("message has no downloadable media")
+}
+
+priv fn mt_download_range_on_conn(mut conn: MtConn, loc: [u8], start: i64, length: i64, timeout_ns: u64) -> Vec<u8>
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let out: Vec<u8> = Vec.with_capacity(length.to_u64())
+    let off = start
+    let end = start + length
+    let chunk_max: i64 = 524288 // 512 KiB
+    while off < end {
+        let want = std.num.min(chunk_max, end - off)
+        let req_limit: i32 = 524288i32
+        let w = TlWriter.new()
+        w.u32(FN_UPLOAD_GET_FILE)
+        w.u32(1u32) // precise = true, cdn_supported = false
+        w.raw(loc)
+        w.i64(off)
+        w.i32(req_limit)
+        let res = conn.invoke(w.buf.view_of(), timeout_ns)?
+        let chunk = res.bytes("bytes")
+        if chunk.is_empty() { break }
+        let take = std.num.min(chunk.len().to_i64(), want).to_u64()
+        for i in 0..take { out.push(chunk[i]) }
+        off += take.to_i64()
+        if chunk.len().to_i64() < req_limit.to_i64() { break }
+    }
+    out
+}
+
+priv fn mt_download_range(mut c: MtClient, loc: [u8], dc_hint: i32, start: i64, length: i64, timeout_ns: u64) -> Vec<u8>
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Fs, Posix } fails { Problem } {
+    let cur_dc = if dc_hint > 0i32 { dc_hint } else { c.conn.dc }
+    for _attempt in 0..2 {
+        let res_r: Result<Vec<u8>, Problem> = if cur_dc == c.conn.dc {
+            try mt_download_range_on_conn(mut c.conn, loc, start, length, timeout_ns)
+        } else {
+            let dc_conn = c.open_dc_conn(cur_dc, timeout_ns)?
+            let r = try mt_download_range_on_conn(mut dc_conn, loc, start, length, timeout_ns)
+            MtConn.close(move dc_conn)
+            r
+        }
+        match res_r {
+            .Ok(v) => return v,
+            .Err(p) => {
+                if rpc_error_from_problem(p) is .Some(re) {
+                    if re.kind == "FILE_MIGRATE" && re.arg > 0 {
+                        cur_dc = re.arg.to_i32()
+                        continue
+                    }
+                }
+                fail p
+            }
+        }
+    }
+    fail operational("file download migration limit exceeded")
+}
+
+priv fn mt_download_to_file(mut c: MtClient, p: PeerInfo, msg_id: i32, dest: str, expected_media_id: i64, timeout_ns: u64) -> i64
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Net, Posix } fails { Problem } {
+    let exists_opt: Option<std.sys.Stat> = try std.sys.Fs.lstat(dest)
+    if exists_opt.is_some() { fail operational("output file already exists") }
+    let m = mt_get_raw_msg(mut c, p, msg_id, timeout_ns)?
+    let (loc, dc_id, size, mid) = build_file_location(m)?
+    if expected_media_id != 0 && mid != expected_media_id {
+        fail operational("media changed on post $msg_id")
+    }
+    let data = mt_download_range(mut c, loc.view_of(), dc_id, 0, size, timeout_ns)?
+    if data.len().to_i64() != size { fail operational("incomplete download") }
+    let parent = std.path.parent(dest) catch { _ => "." }
+    let tok = random_base32_token()?
+    let tmp = "$parent/.clit-download-$tok"
+    let fd = posix_open_fd(tmp, std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY, 0o600u32) catch {
+        _ => fail operational("cannot create download temp file")
+    }
+    let w_res: Result<(), Problem> = try {
+        let written = fd.pwrite(data.view_of(), 0) catch { _ => fail operational("cannot write downloaded file") }
+        if written.to_i64() != size { fail operational("short write on downloaded file") }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if w_res is .Err(e) {
+        let _ = try posix_unlink(tmp)
+        fail e
+    }
+    posix_link(tmp, dest) catch {
+        e => { let _ = try posix_unlink(tmp); fail e }
+    }
+    let _ = try posix_unlink(tmp)
+    size
+}
+
+// =========================================================================
+// Polls
+// =========================================================================
+
+priv fn mt_poll_create(
+    mut c: MtClient,
+    p: PeerInfo,
+    question: str,
+    answers: Vec<str>,
+    multiple: bool,
+    public_voters: bool,
+    reply_to: i32,
+    topic: i32,
+    silent: bool,
+    timeout_ns: u64,
+) -> i32 needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let flags: u32 = 0u32
+    let has_reply = reply_to > 0i32 || topic > 0i32
+    if has_reply { flags = flags | 1u32 }
+    if silent { flags = flags | 32u32 }
+    let rid = random_i64()?
+    let poll_id = random_i64()?
+    let pflags: u32 = 0u32
+    if public_voters { pflags = pflags | 2u32 }
+    if multiple { pflags = pflags | 4u32 }
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_SEND_MEDIA)
+    w.u32(flags)
+    write_input_peer(mut w, p)
+    if has_reply { write_reply_to(mut w, reply_to, topic) }
+    w.u32(CT_INPUT_MEDIA_POLL)
+    w.u32(0u32)
+    w.u32(CT_POLL)
+    w.i64(poll_id)
+    w.u32(pflags)
+    w.u32(CT_TEXT_WITH_ENTITIES)
+    w.str(question)
+    w.vec_hdr(0)
+    w.vec_hdr(answers.len())
+    for i in 0..answers.len() {
+        w.u32(CT_POLL_ANSWER)
+        w.u32(0u32)
+        w.u32(CT_TEXT_WITH_ENTITIES)
+        w.str(answers[i])
+        w.vec_hdr(0)
+        w.bytes(std.bytes.of_str("$i").view_of())
+    }
+    w.i64(0) // hash
+    w.str("")
+    w.i64(rid)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    extract_sent_msg_id(res, rid)
+}
+
+priv fn mt_poll_vote(mut c: MtClient, p: PeerInfo, msg_id: i32, choices: Vec<i64>, timeout_ns: u64)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let m = mt_get_raw_msg(mut c, p, msg_id, timeout_ns)?
+    let media = m.obj("media")
+    if media.cid != CT_MESSAGE_MEDIA_POLL { fail operational("message $msg_id is not a poll") }
+    let poll = media.obj("poll")
+    if poll.bool("closed") { fail operational("poll is closed") }
+    let ans = poll.objs("answers")
+    if !poll.bool("multiple_choice") && choices.len() > 1 { fail usage("poll allows only one selection") }
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_SEND_VOTE)
+    write_input_peer(mut w, p)
+    w.i32(msg_id)
+    w.vec_hdr(choices.len())
+    for ch in choices {
+        if ch < 1 || ch.to_u64() > ans.len() { fail usage("poll choice $ch out of range") }
+        let opt_b = ans[(ch - 1).to_u64()].bytes("option")
+        w.bytes(opt_b.view_of())
+    }
+    let _ = c.invoke(w.buf.view_of(), timeout_ns)?
+}
+
+priv fn mt_poll_results(mut c: MtClient, p: PeerInfo, msg_id: i32, timeout_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let m = mt_get_raw_msg(mut c, p, msg_id, timeout_ns)?
+    let media = m.obj("media")
+    if media.cid != CT_MESSAGE_MEDIA_POLL { fail operational("message $msg_id is not a poll") }
+    let poll = media.obj("poll")
+    let res_obj = media.obj("results")
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_GET_POLL_RESULTS)
+    write_input_peer(mut w, p)
+    w.i32(msg_id)
+    w.i64(0)
+    let upd = c.invoke(w.buf.view_of(), timeout_ns)?
+    for u in upd.objs("updates") {
+        if u.cid == CT_UPDATE_MESSAGE_POLL {
+            let r = u.obj("results")
+            if r.cid == CT_POLL_RESULTS { res_obj = move r }
+        }
+    }
+    let q_text = poll.obj("question").str("text")
+    let voters_list = res_obj.objs("results")
+    let ans_json: Vec<str> = []
+    let ans_list = poll.objs("answers")
+    for i in 0..ans_list.len() {
+        let a = ans_list[i]
+        let opt_b = a.bytes("option")
+        let atext = a.obj("text").str("text")
+        let item = "{\"index\":${i + 1},\"text\":${std.json.encode(atext)}"
+        for v in voters_list {
+            if bytes_eq(v.bytes("option").view_of(), opt_b.view_of()) {
+                item.push(",\"voters\":${v.i32("voters")}")
+                if v.bool("chosen") { item.push(",\"chosen\":true") }
+                if v.bool("correct") { item.push(",\"correct\":true") }
+            }
+        }
+        item.push("}")
+        ans_json.push(move item)
+    }
+    let out = "{\"question\":${std.json.encode(q_text)},\"answers\":[${std.text.join(ans_json, ",")}],\"closed\":${poll.bool("closed")},\"public_voters\":${poll.bool("public_voters")},\"multiple_choice\":${poll.bool("multiple_choice")}"
+    if poll.bool("quiz") { out.push(",\"quiz\":true") }
+    if res_obj.has("total_voters") { out.push(",\"total_voters\":${res_obj.i32("total_voters")}") }
+    out.push("}")
+    out
+}
+
+priv fn mt_poll_stop(mut c: MtClient, p: PeerInfo, msg_id: i32, timeout_ns: u64)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let m = mt_get_raw_msg(mut c, p, msg_id, timeout_ns)?
+    let media = m.obj("media")
+    if media.cid != CT_MESSAGE_MEDIA_POLL { fail operational("message $msg_id is not a poll") }
+    let poll = media.obj("poll")
+    if poll.bool("closed") { fail operational("poll is already closed") }
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_EDIT_MESSAGE)
+    w.u32(16384u32) // bit 14 = media
+    write_input_peer(mut w, p)
+    w.i32(msg_id)
+    w.u32(CT_INPUT_MEDIA_POLL)
+    w.u32(0u32)
+    w.u32(CT_POLL)
+    w.i64(poll.i64("id"))
+    w.u32(1u32) // bit 0 = closed
+    w.u32(CT_TEXT_WITH_ENTITIES)
+    w.str(poll.obj("question").str("text"))
+    w.vec_hdr(0)
+    w.vec_hdr(0)
+    w.i64(0)
+    let _ = c.invoke(w.buf.view_of(), timeout_ns)?
+}
+
+// =========================================================================
+// Archive Posts & Range Parts (used by stats collector)
+// =========================================================================
+
+priv fn mt_archive_posts_json(
+    mut c: MtClient,
+    p: PeerInfo,
+    want_content: bool,
+    before: i32,
+    after: i32,
+    ids: Vec<i32>,
+    limit: i32,
+    timeout_ns: u64,
+) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    if !ids.is_empty() {
+        w.u32(FN_CHANNELS_GET_MESSAGES)
+        write_input_channel(mut w, p)
+        w.vec_hdr(ids.len())
+        for id in ids {
+            w.u32(CT_INPUT_MESSAGE_ID)
+            w.i32(id)
+        }
+    } else {
+        w.u32(FN_MESSAGES_GET_HISTORY)
+        write_input_peer(mut w, p)
+        w.i32(if after > 0i32 { after } else { before })
+        w.i32(0i32)
+        w.i32(if after > 0i32 { -limit } else { 0i32 })
+        w.i32(limit)
+        w.i32(0i32)
+        w.i32(after)
+        w.i64(0)
+    }
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    let oldest: i32 = 0i32
+    let newest: i32 = 0i32
+    let posts_j: Vec<str> = []
+    let del_j: Vec<str> = []
+    let msgs = res.objs("messages")
+    for idx in 0..msgs.len() {
+        let m = msgs[idx]
+        if m.cid == CT_MESSAGE_EMPTY {
+            let did = m.i32("id")
+            if did > 0i32 { del_j.push("$did") }
+            continue
+        }
+        let id = m.i32("id")
+        if oldest == 0i32 || id < oldest { oldest = id }
+        if id > newest { newest = id }
+        if m.cid != CT_MESSAGE { continue }
+        let item = "{\"ID\":$id,\"Date\":${m.i32("date")},\"GroupedID\":${m.i64("grouped_id")}"
+        if m.has("views") { item.push(",\"Views\":${m.i32("views")}") }
+        if m.has("forwards") { item.push(",\"Forwards\":${m.i32("forwards")}") }
+        let reac = m.obj("reactions")
+        if reac.cid == CT_MESSAGE_REACTIONS {
+            let total_r: i32 = 0i32
+            let map_parts: Vec<str> = []
+            for rc in reac.objs("results") {
+                let cnt = rc.i32("count")
+                total_r += cnt
+                let r = rc.obj("reaction")
+                if r.cid == CT_REACTION_EMOJI {
+                    map_parts.push("${std.json.encode(r.str("emoticon"))}:$cnt")
+                }
+            }
+            item.push(",\"Reactions\":$total_r")
+            if !map_parts.is_empty() {
+                item.push(",\"ReactionCounts\":{${std.text.join(map_parts, ",")}}")
+            }
+        }
+        let replies = m.obj("replies")
+        if replies.has("replies") { item.push(",\"Comments\":${replies.i32("replies")}") }
+        if want_content {
+            let media_obj = m.obj("media")
+            let mj = tl_media_json(media_obj)
+            let (_, _, _, msize, mid, _) = tl_media_info(media_obj)
+            let dl = !m.bool("noforwards") && msize > 0 && mid != 0 && (media_obj.cid is CT_MESSAGE_MEDIA_PHOTO | CT_MESSAGE_MEDIA_DOCUMENT)
+            let links: Vec<str> = []
+            for ent in m.objs("entities") {
+                if ent.cid == CT_MESSAGE_ENTITY_TEXT_URL {
+                    let u = ent.str("url")
+                    if !u.is_empty() { links.push(std.json.encode(u)) }
+                }
+            }
+            item.push(",\"Content\":{\"Text\":${std.json.encode(m.str("message"))},\"Links\":[${std.text.join(links, ",")}],\"EditedAt\":${m.i32("edit_date")}")
+            if !mj.is_empty() { item.push(",\"Media\":$mj") }
+            item.push(",\"MediaID\":$mid,\"Downloadable\":$dl}")
+        }
+        item.push("}")
+        posts_j.push(move item)
+    }
+    "{\"Posts\":[${std.text.join(posts_j, ",")}],\"Deleted\":[${std.text.join(del_j, ",")}],\"Oldest\":$oldest,\"Newest\":$newest}"
+}

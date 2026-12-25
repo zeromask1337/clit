@@ -1,0 +1,850 @@
+namespace clit
+
+// Pure-Blood SQLite 3 statistics archive powered by `bsqlite`.
+// 100% compatible with clit's v1/v2/v3 SQLite schema, triggers, and WAL files.
+
+priv const STATS_APP_ID: i64 = 1129072980 // 0x434c4954 ("CLIT")
+priv const ARCHIVE_PART_SIZE: i64 = 2097152 // 2 MiB
+
+priv const SQL_V1: str = "CREATE TABLE daily_stats (
+    chat_id INTEGER NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('telegram', 'tgstat')),
+    graph TEXT NOT NULL,
+    series TEXT NOT NULL,
+    day TEXT NOT NULL,
+    value REAL NOT NULL,
+    saved_at INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, source, graph, series, day)
+) WITHOUT ROWID;
+CREATE TABLE period_stats (
+    chat_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    period_start INTEGER NOT NULL,
+    period_end INTEGER NOT NULL,
+    metric TEXT NOT NULL,
+    current REAL NOT NULL,
+    previous REAL,
+    saved_at INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, period_start, period_end, metric)
+) WITHOUT ROWID;
+CREATE TABLE post_stats (
+    chat_id INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('message', 'story')),
+    post_id INTEGER NOT NULL CHECK (post_id > 0),
+    views INTEGER NOT NULL,
+    forwards INTEGER NOT NULL,
+    reactions INTEGER NOT NULL,
+    saved_at INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, kind, post_id, saved_at)
+) WITHOUT ROWID;
+PRAGMA application_id = 1129072980;"
+
+priv const SQL_V2: str = "CREATE TABLE tracked_channels (
+    chat_id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL COLLATE NOCASE,
+    archive TEXT NOT NULL CHECK (archive IN ('stats', 'content', 'full')),
+    revision TEXT NOT NULL,
+    newest_id INTEGER NOT NULL DEFAULT 0,
+    before_id INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX tracked_name ON tracked_channels(username) WHERE username <> '';
+CREATE TABLE channel_samples (
+    chat_id INTEGER NOT NULL,
+    saved_at INTEGER NOT NULL,
+    subscribers INTEGER,
+    can_view_stats INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, saved_at)
+) WITHOUT ROWID;
+ALTER TABLE post_stats RENAME TO post_stats_v1;
+CREATE TABLE post_stats (
+    chat_id INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('message', 'story')),
+    post_id INTEGER NOT NULL CHECK (post_id > 0),
+    views INTEGER,
+    forwards INTEGER,
+    reactions INTEGER,
+    comments INTEGER,
+    reaction_counts TEXT,
+    saved_at INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, kind, post_id, saved_at)
+) WITHOUT ROWID;
+INSERT INTO post_stats(chat_id,kind,post_id,views,forwards,reactions,saved_at)
+    SELECT chat_id,kind,post_id,views,forwards,reactions,saved_at FROM post_stats_v1;
+DROP TABLE post_stats_v1;
+CREATE TABLE posts (
+    chat_id INTEGER NOT NULL,
+    post_id INTEGER NOT NULL CHECK (post_id > 0),
+    published_at INTEGER NOT NULL,
+    grouped_id INTEGER NOT NULL,
+    checked_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    PRIMARY KEY (chat_id, post_id)
+) WITHOUT ROWID;
+CREATE INDEX check_posts ON posts(chat_id,checked_at,post_id) WHERE deleted_at IS NULL;
+CREATE TABLE post_versions (
+    version INTEGER PRIMARY KEY,
+    chat_id INTEGER NOT NULL,
+    post_id INTEGER NOT NULL,
+    saved_at INTEGER NOT NULL,
+    edited_at INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    links TEXT NOT NULL,
+    media TEXT,
+    media_id INTEGER NOT NULL
+);
+CREATE INDEX recent_version ON post_versions(chat_id,post_id,version DESC);
+CREATE TABLE media_files (
+    chat_id INTEGER NOT NULL,
+    post_id INTEGER NOT NULL,
+    media_id INTEGER NOT NULL,
+    size INTEGER NOT NULL CHECK (size > 0),
+    path TEXT,
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, post_id, media_id)
+) WITHOUT ROWID;
+CREATE INDEX pending_media ON media_files(retry_at,chat_id,post_id DESC) WHERE path IS NULL;
+CREATE TRIGGER cancel_downloads AFTER DELETE ON tracked_channels
+BEGIN
+    DELETE FROM media_files WHERE chat_id=OLD.chat_id AND path IS NULL;
+END;
+CREATE TRIGGER disable_downloads AFTER UPDATE OF archive ON tracked_channels WHEN NEW.archive <> 'full'
+BEGIN
+    DELETE FROM media_files WHERE chat_id=NEW.chat_id AND path IS NULL;
+END;"
+
+priv const SQL_V3: str = "ALTER TABLE media_files ADD COLUMN received INTEGER NOT NULL DEFAULT 0 CHECK(received >= 0 AND received < size);
+ALTER TABLE media_files ADD COLUMN part_id TEXT NOT NULL DEFAULT '';
+CREATE TABLE discarded_parts (
+    chat_id INTEGER NOT NULL,
+    part_id TEXT PRIMARY KEY
+) WITHOUT ROWID;
+CREATE TRIGGER discard_transfer AFTER DELETE ON media_files WHEN OLD.part_id <> ''
+BEGIN
+    INSERT OR IGNORE INTO discarded_parts VALUES(OLD.chat_id, OLD.part_id);
+END;
+CREATE TRIGGER retire_transfer AFTER UPDATE OF part_id ON media_files
+WHEN OLD.part_id <> '' AND OLD.part_id <> NEW.part_id
+BEGIN
+    INSERT OR IGNORE INTO discarded_parts VALUES(OLD.chat_id, OLD.part_id);
+END;
+PRAGMA user_version = 3;"
+
+pub struct DailyPoint {
+    graph: str
+    series: str
+    day: str
+    value: f64
+}
+
+pub struct PeriodPoint {
+    metric: str
+    current: f64
+    has_prev: bool = false
+    previous: f64 = 0.0
+}
+
+pub struct PostStatRow {
+    kind: str
+    post_id: i32
+    views: i32
+    forwards: i32
+    reactions: i32
+}
+
+pub struct StatsTracking {
+    chat: i64 = 0
+    username: str = ""
+    archive: str = "stats"
+    revision: str = ""
+    newest: i32 = 0i32
+    before: i32 = 0i32
+}
+
+pub struct StatsTransfer {
+    chat: i64 = 0
+    post_id: i32 = 0i32
+    media_id: i64 = 0
+    size: i64 = 0
+    revision: str = ""
+    part_id: str = ""
+    received: i64 = 0
+}
+
+pub struct ArchivePostRow {
+    id: i32 = 0i32
+    date: i32 = 0i32
+    grouped_id: i64 = 0
+    views: Option<i32> = .None
+    forwards: Option<i32> = .None
+    reactions: Option<i32> = .None
+    comments: Option<i32> = .None
+    reaction_counts_json: Option<str> = .None
+    has_content: bool = false
+    text: str = ""
+    links_json: str = "[]"
+    edited_at: i32 = 0i32
+    media_json: Option<str> = .None
+    media_id: i64 = 0
+    media_size: i64 = 0
+    downloadable: bool = false
+}
+
+pub struct StatsStore {
+    db: bsqlite.Database
+    path: str
+    version: i64
+}
+
+priv fn cell_i64(rows: bsqlite.RowSet, r: u64, c: u64) -> i64 {
+    let .Some(v) = rows.cell(r, c) else { return 0 }
+    v.as_i64() ?? 0
+}
+
+priv fn cell_opt_i64(rows: bsqlite.RowSet, r: u64, c: u64) -> Option<i64> {
+    let .Some(v) = rows.cell(r, c) else { return .None }
+    if v.is_null() { return .None }
+    v.as_i64()
+}
+
+priv fn cell_str(rows: bsqlite.RowSet, r: u64, c: u64) -> str {
+    let .Some(v) = rows.cell(r, c) else { return "" }
+    match v.as_str() {
+        .Some(s) => s.clone(),
+        .None => ""
+    }
+}
+
+priv fn opt_i32_val(v: Option<i32>) -> bsqlite.OwnedVal {
+    match v {
+        .Some(n) => bsqlite.OwnedVal.Int(n.to_i64()),
+        .None => bsqlite.OwnedVal.Null,
+    }
+}
+
+priv fn opt_str_val(v: Option<str>) -> bsqlite.OwnedVal {
+    match v {
+        .Some(s) => bsqlite.OwnedVal.text(s),
+        .None => bsqlite.OwnedVal.Null,
+    }
+}
+
+pub fn StatsStore.close(move s: StatsStore) needs { std.sys.Fs } {
+    bsqlite.Database.close(move s.db)
+}
+
+pub fn StatsStore.open(path: str, read_only: bool) -> StatsStore
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Posix } fails { Problem } {
+    let abs = absolute(path)?
+    let empty = false
+    if !read_only {
+        let meta_opt: Option<std.sys.Stat> = try std.sys.Fs.lstat(abs)
+        if meta_opt.is_none() {
+            let parent_opt: Option<str> = try std.path.parent(abs)
+            if parent_opt is .Some(parent) {
+                if !parent.is_empty() { posix_mkdir_all(parent, 0o700u32)? }
+            }
+            let fd = posix_open_fd(abs, std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY, 0o600u32) catch {
+                std.os.Errno { code } => {
+                    if code != std.os.EEXIST { fail operational("cannot create statistics database") }
+                    posix_open_fd(abs, std.os.O_RDONLY, 0o600u32) catch { _ => fail operational("cannot open statistics database") }
+                }
+            }
+            std.sys.Fs.close_quiet(move fd)
+            empty = true
+        }
+    }
+    let meta = std.sys.Fs.lstat(abs) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail operational("statistics archive not found"),
+        _ => fail operational("cannot inspect statistics database")
+    }
+    if !(meta.kind is .File) || (meta.mode & 0o077u16) != 0u16 {
+        fail operational("use a private regular SQLite file (mode 0600)")
+    }
+    if meta.len == 0 { empty = true }
+    let db = if read_only {
+        bsqlite.Database.open(abs) catch { _ => fail operational("cannot open statistics database") }
+    } else {
+        bsqlite.Database.open_rw(abs) catch { _ => fail operational("cannot open statistics database") }
+    }
+    db.set_busy_timeout(std.time.Duration { ns: 5_000_000_000 })
+    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+
+    let id_rows = db.query("PRAGMA application_id;") catch {
+        _ => { bsqlite.Database.close(move db); fail operational("not a supported clit statistics archive") }
+    }
+    let ver_rows = db.query("PRAGMA user_version;") catch {
+        _ => { bsqlite.Database.close(move db); fail operational("not a supported clit statistics archive") }
+    }
+    let app_id = cell_i64(id_rows, 0, 0)
+    let ver = cell_i64(ver_rows, 0, 0)
+    let create = !read_only && empty && app_id == 0 && ver == 0
+    if !create && (app_id != STATS_APP_ID || ver < 1 || ver > 3) {
+        bsqlite.Database.close(move db)
+        fail operational("not a supported clit statistics archive")
+    }
+    if read_only {
+        return StatsStore { db, path: move abs, version: ver }
+    }
+    let _: Option<bsqlite.Outcome> = try db.exec("PRAGMA journal_mode=WAL;")
+    if ver < 3 {
+        let mig_res: Result<(), Problem> = try {
+            let _ = db.exec("BEGIN;") catch { _ => fail operational("cannot begin schema migration") }
+            if create {
+                let _ = db.exec(SQL_V1) catch { _ => { let _: Option<bsqlite.Outcome> = try db.exec("ROLLBACK;"); fail operational("v1 schema creation failed") } }
+            }
+            if ver < 2 {
+                let _ = db.exec(SQL_V2) catch { _ => { let _: Option<bsqlite.Outcome> = try db.exec("ROLLBACK;"); fail operational("v2 schema migration failed") } }
+            }
+            let _ = db.exec(SQL_V3) catch { _ => { let _: Option<bsqlite.Outcome> = try db.exec("ROLLBACK;"); fail operational("v3 schema migration failed") } }
+            let _ = db.exec("COMMIT;") catch { _ => fail operational("cannot commit schema migration") }
+        }
+        if mig_res is .Err(p) {
+            bsqlite.Database.close(move db)
+            fail p
+        }
+    }
+    StatsStore { db, path: move abs, version: 3 }
+}
+
+pub fn StatsStore.list(mut s: StatsStore) -> Vec<StatsTracking> needs { std.sys.Fs } fails { Problem } {
+    if s.version < 2 { return [] }
+    let rows = s.db.query("SELECT chat_id, username, archive, revision, newest_id, before_id FROM tracked_channels ORDER BY chat_id;") catch {
+        _ => fail operational("cannot list tracked channels")
+    }
+    let out: Vec<StatsTracking> = []
+    for i in 0..rows.len() {
+        out.push(StatsTracking {
+            chat: cell_i64(rows, i, 0),
+            username: cell_str(rows, i, 1),
+            archive: cell_str(rows, i, 2),
+            revision: cell_str(rows, i, 3),
+            newest: cell_i64(rows, i, 4).to_i32(),
+            before: cell_i64(rows, i, 5).to_i32(),
+        })
+    }
+    out
+}
+
+pub fn StatsStore.lookup(mut s: StatsStore, target: str) -> StatsTracking needs { std.sys.Fs } fails { Problem } {
+    if !channel(target) || s.version < 2 { fail operational("channel is not tracked") }
+    let id = decimal(target)
+    let rows = if id != 0 {
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(id)]
+        s.db.query_params("SELECT chat_id, username, archive, revision, newest_id, before_id FROM tracked_channels WHERE chat_id = ?;", params.view_of()) catch {
+            _ => fail operational("cannot query tracked channels")
+        }
+    } else {
+        let name = target.strip_prefix("@") ?? target.clone()
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(name)]
+        s.db.query_params("SELECT chat_id, username, archive, revision, newest_id, before_id FROM tracked_channels WHERE username = ?;", params.view_of()) catch {
+            _ => fail operational("cannot query tracked channels")
+        }
+    }
+    if rows.is_empty() { fail operational("channel is not tracked") }
+    StatsTracking {
+        chat: cell_i64(rows, 0, 0),
+        username: cell_str(rows, 0, 1),
+        archive: cell_str(rows, 0, 2),
+        revision: cell_str(rows, 0, 3),
+        newest: cell_i64(rows, 0, 4).to_i32(),
+        before: cell_i64(rows, 0, 5).to_i32(),
+    }
+}
+
+pub fn StatsStore.track(mut s: StatsStore, chat: i64, raw_name: str, mode: str) -> StatsTracking
+    needs { std.sys.Fs, std.sys.Random } fails { Problem } {
+    let name = raw_name.strip_prefix("@") ?? raw_name.clone()
+    if chat >= -1000000000000 || !(mode is "stats" | "content" | "full") {
+        fail usage("invalid channel or archive mode")
+    }
+    let rev = random_base32_token()?
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.Int(chat),
+        bsqlite.OwnedVal.text(name),
+        bsqlite.OwnedVal.text(mode),
+        bsqlite.OwnedVal.text(rev),
+    ]
+    let rows = s.db.returning_params(
+        "INSERT INTO tracked_channels(chat_id, username, archive, revision) VALUES(?,?,?,?) ON CONFLICT DO NOTHING RETURNING chat_id, username, archive, revision, newest_id, before_id;",
+        params.view_of()
+    ) catch { _ => fail operational("cannot track channel") }
+    if !rows.is_empty() {
+        return StatsTracking {
+            chat: cell_i64(rows, 0, 0),
+            username: cell_str(rows, 0, 1),
+            archive: cell_str(rows, 0, 2),
+            revision: cell_str(rows, 0, 3),
+            newest: cell_i64(rows, 0, 4).to_i32(),
+            before: cell_i64(rows, 0, 5).to_i32(),
+        }
+    }
+    let existing = s.lookup("$chat") catch {
+        _ => fail operational("username already tracked under a different ID, check stats list")
+    }
+    if existing.archive != mode {
+        fail operational("already tracked, use stats update to change the archive mode")
+    }
+    existing
+}
+
+pub fn StatsStore.update(mut s: StatsStore, target: str, mode: str) -> StatsTracking
+    needs { std.sys.Fs, std.sys.Random } fails { Problem } {
+    if !(mode is "stats" | "content" | "full") { fail usage("invalid archive mode") }
+    let t = s.lookup(target)?
+    if t.archive == mode { return t }
+    let rev = random_base32_token()?
+    let new_before: i64 = if mode == "full" || t.archive == "stats" { 0 } else { t.before.to_i64() }
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(mode),
+        bsqlite.OwnedVal.text(rev),
+        bsqlite.OwnedVal.Int(new_before),
+        bsqlite.OwnedVal.Int(t.chat),
+        bsqlite.OwnedVal.text(t.revision),
+    ]
+    let n = s.db.exec_params(
+        "UPDATE tracked_channels SET archive=?, revision=?, before_id=? WHERE chat_id=? AND revision=?;",
+        params.view_of()
+    ) catch { _ => fail operational("cannot update tracked channel") }
+    if n == 0 { fail operational("tracking changed during collection") }
+    StatsTracking { chat: t.chat, username: t.username, archive: mode.clone(), revision: move rev, newest: t.newest, before: new_before.to_i32() }
+}
+
+pub fn StatsStore.untrack(mut s: StatsStore, target: str) -> StatsTracking needs { std.sys.Fs } fails { Problem } {
+    let t = s.lookup(target)?
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.Int(t.chat),
+        bsqlite.OwnedVal.text(t.revision),
+    ]
+    let n = s.db.exec_params("DELETE FROM tracked_channels WHERE chat_id=? AND revision=?;", params.view_of()) catch {
+        _ => fail operational("cannot untrack channel")
+    }
+    if n == 0 { fail operational("tracking changed during collection") }
+    t
+}
+
+pub fn StatsStore.save_tgstat(mut s: StatsStore, chat: i64, points: Vec<DailyPoint>, saved_at: i64)
+    needs { std.sys.Fs } fails { Problem } {
+    if chat == 0 || points.is_empty() { fail operational("no TGStat daily data to import") }
+    let _ = s.db.exec("BEGIN;") catch { _ => fail operational("cannot begin transaction") }
+    for p in points {
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.Int(chat),
+            bsqlite.OwnedVal.text("tgstat"),
+            bsqlite.OwnedVal.text(p.graph),
+            bsqlite.OwnedVal.text(p.series),
+            bsqlite.OwnedVal.text(p.day),
+            bsqlite.OwnedVal.Real(p.value),
+            bsqlite.OwnedVal.Int(saved_at),
+        ]
+        let _ = s.db.exec_params(
+            "INSERT INTO daily_stats(chat_id,source,graph,series,day,value,saved_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id,source,graph,series,day) DO UPDATE SET value=excluded.value, saved_at=excluded.saved_at WHERE excluded.saved_at >= daily_stats.saved_at;",
+            params.view_of()
+        ) catch {
+            _ => { let _: Option<bsqlite.Outcome> = try s.db.exec("ROLLBACK;"); fail operational("cannot save TGStat data") }
+        }
+    }
+    let _ = s.db.exec("COMMIT;") catch { _ => fail operational("cannot commit TGStat data") }
+}
+
+pub fn StatsStore.save_report_in_tx(
+    mut s: StatsStore,
+    chat: i64,
+    kind: str,
+    min_date: i64,
+    max_date: i64,
+    metrics: Vec<PeriodPoint>,
+    daily: Vec<DailyPoint>,
+    posts: Vec<PostStatRow>,
+    saved_at: i64,
+) needs { std.sys.Fs } fails { Problem } {
+    if chat == 0 || metrics.is_empty() || min_date <= 0 || max_date < min_date {
+        fail operational("missing or invalid Telegram statistics")
+    }
+    for m in metrics {
+        let prev = if m.has_prev { bsqlite.OwnedVal.Real(m.previous) } else { bsqlite.OwnedVal.Null }
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.Int(chat),
+            bsqlite.OwnedVal.text(kind),
+            bsqlite.OwnedVal.Int(min_date),
+            bsqlite.OwnedVal.Int(max_date),
+            bsqlite.OwnedVal.text(m.metric),
+            bsqlite.OwnedVal.Real(m.current),
+            move prev,
+            bsqlite.OwnedVal.Int(saved_at),
+        ]
+        let _ = s.db.exec_params(
+            "INSERT INTO period_stats(chat_id,kind,period_start,period_end,metric,current,previous,saved_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(chat_id,period_start,period_end,metric) DO UPDATE SET kind=excluded.kind, current=excluded.current, previous=excluded.previous, saved_at=excluded.saved_at WHERE excluded.saved_at >= period_stats.saved_at;",
+            params.view_of()
+        ) catch { _ => fail operational("cannot save period stats") }
+    }
+    for d in daily {
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.Int(chat),
+            bsqlite.OwnedVal.text("telegram"),
+            bsqlite.OwnedVal.text(d.graph),
+            bsqlite.OwnedVal.text(d.series),
+            bsqlite.OwnedVal.text(d.day),
+            bsqlite.OwnedVal.Real(d.value),
+            bsqlite.OwnedVal.Int(saved_at),
+        ]
+        let _ = s.db.exec_params(
+            "INSERT INTO daily_stats(chat_id,source,graph,series,day,value,saved_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id,source,graph,series,day) DO UPDATE SET value=excluded.value, saved_at=excluded.saved_at WHERE excluded.saved_at >= daily_stats.saved_at;",
+            params.view_of()
+        ) catch { _ => fail operational("cannot save daily stats") }
+    }
+    for p in posts {
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.Int(chat),
+            bsqlite.OwnedVal.text(p.kind),
+            bsqlite.OwnedVal.Int(p.post_id.to_i64()),
+            bsqlite.OwnedVal.Int(p.views.to_i64()),
+            bsqlite.OwnedVal.Int(p.forwards.to_i64()),
+            bsqlite.OwnedVal.Int(p.reactions.to_i64()),
+            bsqlite.OwnedVal.Int(saved_at),
+        ]
+        let _ = s.db.exec_params(
+            "INSERT INTO post_stats(chat_id,kind,post_id,views,forwards,reactions,saved_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id,kind,post_id,saved_at) DO UPDATE SET views=excluded.views, forwards=excluded.forwards, reactions=excluded.reactions;",
+            params.view_of()
+        ) catch { _ => fail operational("cannot save post stats") }
+    }
+}
+
+pub fn StatsStore.save_posts_in_tx(
+    mut s: StatsStore,
+    chat: i64,
+    archive: str,
+    posts: Vec<ArchivePostRow>,
+    deleted: Vec<i32>,
+    saved_at: i64,
+) needs { std.sys.Fs } fails { Problem } {
+    for p in posts {
+        let pp: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.Int(chat),
+            bsqlite.OwnedVal.Int(p.id.to_i64()),
+            bsqlite.OwnedVal.Int(p.date.to_i64()),
+            bsqlite.OwnedVal.Int(p.grouped_id),
+            bsqlite.OwnedVal.Int(saved_at),
+        ]
+        let _ = s.db.exec_params(
+            "INSERT INTO posts(chat_id,post_id,published_at,grouped_id,checked_at,deleted_at) VALUES(?,?,?,?,?,NULL) ON CONFLICT(chat_id,post_id) DO UPDATE SET published_at=excluded.published_at, grouped_id=excluded.grouped_id, checked_at=excluded.checked_at, deleted_at=NULL;",
+            pp.view_of()
+        ) catch { _ => fail operational("cannot save post row") }
+
+        let sp: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.Int(chat),
+            bsqlite.OwnedVal.text("message"),
+            bsqlite.OwnedVal.Int(p.id.to_i64()),
+            opt_i32_val(p.views),
+            opt_i32_val(p.forwards),
+            opt_i32_val(p.reactions),
+            opt_i32_val(p.comments),
+            opt_str_val(p.reaction_counts_json),
+            bsqlite.OwnedVal.Int(saved_at),
+        ]
+        let _ = s.db.exec_params(
+            "INSERT INTO post_stats(chat_id,kind,post_id,views,forwards,reactions,comments,reaction_counts,saved_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(chat_id,kind,post_id,saved_at) DO UPDATE SET views=coalesce(excluded.views,post_stats.views), forwards=coalesce(excluded.forwards,post_stats.forwards), reactions=coalesce(excluded.reactions,post_stats.reactions), comments=coalesce(excluded.comments,post_stats.comments), reaction_counts=coalesce(excluded.reaction_counts,post_stats.reaction_counts);",
+            sp.view_of()
+        ) catch { _ => fail operational("cannot save post stats") }
+
+        if archive == "stats" { continue }
+        if !p.has_content { fail operational("missing archive post content") }
+
+        let latest = s.db.query_params(
+            "SELECT edited_at, text, links, media, media_id FROM post_versions WHERE chat_id=? AND post_id=? ORDER BY version DESC LIMIT 1;",
+            [bsqlite.OwnedVal.Int(chat), bsqlite.OwnedVal.Int(p.id.to_i64())]
+        ) catch { _ => fail operational("cannot query post versions") }
+        let unchanged = if latest.is_empty() { false } else {
+            let l_ed = cell_i64(latest, 0, 0).to_i32()
+            let l_tx = cell_str(latest, 0, 1)
+            let l_lk = cell_str(latest, 0, 2)
+            let l_mid = cell_i64(latest, 0, 4)
+            let l_m_null = match latest.cell(0, 3) { .Some(v) => v.is_null(), .None => true }
+            let m_eq = match p.media_json {
+                .None => l_m_null,
+                .Some(mj) => !l_m_null && cell_str(latest, 0, 3) == mj,
+            }
+            l_ed == p.edited_at && l_tx == p.text && l_lk == p.links_json && m_eq && l_mid == p.media_id
+        }
+        if !unchanged {
+            let vp: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.Int(chat),
+                bsqlite.OwnedVal.Int(p.id.to_i64()),
+                bsqlite.OwnedVal.Int(saved_at),
+                bsqlite.OwnedVal.Int(p.edited_at.to_i64()),
+                bsqlite.OwnedVal.text(p.text),
+                bsqlite.OwnedVal.text(p.links_json),
+                opt_str_val(p.media_json),
+                bsqlite.OwnedVal.Int(p.media_id),
+            ]
+            let _ = s.db.exec_params(
+                "INSERT INTO post_versions(chat_id,post_id,saved_at,edited_at,text,links,media,media_id) VALUES(?,?,?,?,?,?,?,?);",
+                vp.view_of()
+            ) catch { _ => fail operational("cannot insert post version") }
+        }
+        if archive == "full" {
+            let wanted: i64 = if p.downloadable && p.media_size > 0 { p.media_id } else { 0 }
+            let _ = s.db.exec_params(
+                "DELETE FROM media_files WHERE chat_id=? AND post_id=? AND media_id<>? AND path IS NULL;",
+                [bsqlite.OwnedVal.Int(chat), bsqlite.OwnedVal.Int(p.id.to_i64()), bsqlite.OwnedVal.Int(wanted)]
+            ) catch { _ => fail operational("cannot prune pending media") }
+            if wanted != 0 {
+                let _ = s.db.exec_params(
+                    "INSERT INTO media_files(chat_id,post_id,media_id,size,retry_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING;",
+                    [bsqlite.OwnedVal.Int(chat), bsqlite.OwnedVal.Int(p.id.to_i64()), bsqlite.OwnedVal.Int(wanted), bsqlite.OwnedVal.Int(p.media_size), bsqlite.OwnedVal.Int(saved_at)]
+                ) catch { _ => fail operational("cannot queue media file") }
+            }
+        }
+    }
+    if archive != "stats" {
+        for del_id in deleted {
+            let _ = s.db.exec_params(
+                "UPDATE posts SET deleted_at=? WHERE chat_id=? AND post_id=? AND deleted_at IS NULL;",
+                [bsqlite.OwnedVal.Int(saved_at), bsqlite.OwnedVal.Int(chat), bsqlite.OwnedVal.Int(del_id.to_i64())]
+            ) catch { _ => fail operational("cannot mark deleted post") }
+            let _ = s.db.exec_params(
+                "DELETE FROM media_files WHERE chat_id=? AND post_id=? AND path IS NULL;",
+                [bsqlite.OwnedVal.Int(chat), bsqlite.OwnedVal.Int(del_id.to_i64())]
+            ) catch { _ => fail operational("cannot cancel deleted post media") }
+        }
+    }
+}
+
+pub fn StatsStore.check_ids(mut s: StatsStore, chat: i64, limit: i64) -> Vec<i32> needs { std.sys.Fs } fails { Problem } {
+    let rows = s.db.query_params(
+        "SELECT post_id FROM posts WHERE chat_id=? AND deleted_at IS NULL ORDER BY checked_at, post_id LIMIT ?;",
+        [bsqlite.OwnedVal.Int(chat), bsqlite.OwnedVal.Int(limit)]
+    ) catch { _ => fail operational("cannot query posts to recheck") }
+    let out: Vec<i32> = []
+    for i in 0..rows.len() { out.push(cell_i64(rows, i, 0).to_i32()) }
+    out
+}
+
+pub fn StatsStore.next_transfer(mut s: StatsStore, only_chat: i64, now_sec: i64) -> Option<StatsTransfer>
+    needs { std.sys.Fs } fails { Problem } {
+    let rows = s.db.query_params(
+        "SELECT m.chat_id, m.post_id, m.media_id, m.size, t.revision, m.part_id, m.received FROM media_files m JOIN tracked_channels t ON t.chat_id = m.chat_id WHERE m.path IS NULL AND t.archive = 'full' AND m.retry_at <= ? AND (? = 0 OR m.chat_id = ?) ORDER BY m.retry_at, m.chat_id, m.post_id DESC LIMIT 1;",
+        [bsqlite.OwnedVal.Int(now_sec), bsqlite.OwnedVal.Int(only_chat), bsqlite.OwnedVal.Int(only_chat)]
+    ) catch { _ => fail operational("cannot query pending media transfers") }
+    if rows.is_empty() { return .None }
+    .Some(StatsTransfer {
+        chat: cell_i64(rows, 0, 0),
+        post_id: cell_i64(rows, 0, 1).to_i32(),
+        media_id: cell_i64(rows, 0, 2),
+        size: cell_i64(rows, 0, 3),
+        revision: cell_str(rows, 0, 4),
+        part_id: cell_str(rows, 0, 5),
+        received: cell_i64(rows, 0, 6),
+    })
+}
+
+pub fn StatsStore.check_transfer(mut s: StatsStore, f: StatsTransfer) needs { std.sys.Fs } fails { Problem } {
+    let rows = s.db.query_params(
+        "SELECT 1 FROM media_files WHERE chat_id=? AND post_id=? AND media_id=? AND size=? AND path IS NULL AND part_id=? AND received=? AND EXISTS (SELECT 1 FROM tracked_channels WHERE chat_id=media_files.chat_id AND archive='full' AND revision=?);",
+        [
+            bsqlite.OwnedVal.Int(f.chat), bsqlite.OwnedVal.Int(f.post_id.to_i64()),
+            bsqlite.OwnedVal.Int(f.media_id), bsqlite.OwnedVal.Int(f.size),
+            bsqlite.OwnedVal.text(f.part_id), bsqlite.OwnedVal.Int(f.received),
+            bsqlite.OwnedVal.text(f.revision),
+        ]
+    ) catch { _ => fail operational("cannot verify transfer state") }
+    if rows.is_empty() { fail operational("tracking changed during collection") }
+}
+
+pub fn StatsStore.checkpoint(mut s: StatsStore, f: StatsTransfer, part_id: str, received: i64)
+    needs { std.sys.Fs } fails { Problem } {
+    let reset = received == 0 && part_id.is_empty()
+    let advance = !part_id.is_empty() && received < f.size && received == f.received + ARCHIVE_PART_SIZE &&
+                  (f.part_id.is_empty() || f.part_id == part_id)
+    if !reset && !advance { fail operational("invalid download checkpoint") }
+    let n = s.db.exec_params(
+        "UPDATE media_files SET part_id=?, received=? WHERE chat_id=? AND post_id=? AND media_id=? AND size=? AND path IS NULL AND part_id=? AND received=? AND EXISTS (SELECT 1 FROM tracked_channels WHERE chat_id=media_files.chat_id AND archive='full' AND revision=?);",
+        [
+            bsqlite.OwnedVal.text(part_id), bsqlite.OwnedVal.Int(received),
+            bsqlite.OwnedVal.Int(f.chat), bsqlite.OwnedVal.Int(f.post_id.to_i64()),
+            bsqlite.OwnedVal.Int(f.media_id), bsqlite.OwnedVal.Int(f.size),
+            bsqlite.OwnedVal.text(f.part_id), bsqlite.OwnedVal.Int(f.received),
+            bsqlite.OwnedVal.text(f.revision),
+        ]
+    ) catch { _ => fail operational("cannot save download checkpoint") }
+    if n == 0 { fail operational("tracking changed during collection") }
+}
+
+pub fn StatsStore.finish_transfer(mut s: StatsStore, f: StatsTransfer, rel_path: str, retry_at: i64)
+    needs { std.sys.Fs } fails { Problem } {
+    let n = if rel_path.is_empty() {
+        s.db.exec_params(
+            "UPDATE media_files SET retry_at=? WHERE chat_id=? AND post_id=? AND media_id=? AND size=? AND path IS NULL AND part_id=? AND received=? AND EXISTS (SELECT 1 FROM tracked_channels WHERE chat_id=media_files.chat_id AND archive='full' AND revision=?);",
+            [
+                bsqlite.OwnedVal.Int(retry_at),
+                bsqlite.OwnedVal.Int(f.chat), bsqlite.OwnedVal.Int(f.post_id.to_i64()),
+                bsqlite.OwnedVal.Int(f.media_id), bsqlite.OwnedVal.Int(f.size),
+                bsqlite.OwnedVal.text(f.part_id), bsqlite.OwnedVal.Int(f.received),
+                bsqlite.OwnedVal.text(f.revision),
+            ]
+        ) catch { _ => fail operational("cannot schedule media retry") }
+    } else {
+        s.db.exec_params(
+            "UPDATE media_files SET path=?, retry_at=0, part_id='', received=0 WHERE chat_id=? AND post_id=? AND media_id=? AND size=? AND path IS NULL AND part_id=? AND received=? AND EXISTS (SELECT 1 FROM tracked_channels WHERE chat_id=media_files.chat_id AND archive='full' AND revision=?);",
+            [
+                bsqlite.OwnedVal.text(rel_path),
+                bsqlite.OwnedVal.Int(f.chat), bsqlite.OwnedVal.Int(f.post_id.to_i64()),
+                bsqlite.OwnedVal.Int(f.media_id), bsqlite.OwnedVal.Int(f.size),
+                bsqlite.OwnedVal.text(f.part_id), bsqlite.OwnedVal.Int(f.received),
+                bsqlite.OwnedVal.text(f.revision),
+            ]
+        ) catch { _ => fail operational("cannot commit completed media") }
+    }
+    if n == 0 { fail operational("tracking changed during collection") }
+}
+
+pub fn StatsStore.has_pending(mut s: StatsStore, chat: i64) -> bool needs { std.sys.Fs } fails { Problem } {
+    let rows = s.db.query_params(
+        "SELECT EXISTS(SELECT 1 FROM media_files WHERE chat_id=? AND path IS NULL);",
+        [bsqlite.OwnedVal.Int(chat)]
+    ) catch { _ => fail operational("cannot query pending media") }
+    !rows.is_empty() && cell_i64(rows, 0, 0) != 0
+}
+
+pub fn StatsStore.discarded_parts(mut s: StatsStore) -> Vec<(i64, str)> needs { std.sys.Fs } fails { Problem } {
+    if s.version < 3 { return [] }
+    let rows = s.db.query("SELECT chat_id, part_id FROM discarded_parts;") catch {
+        _ => fail operational("cannot query discarded parts")
+    }
+    let out: Vec<(i64, str)> = []
+    for i in 0..rows.len() {
+        out.push((cell_i64(rows, i, 0), cell_str(rows, i, 1)))
+    }
+    out
+}
+
+pub fn StatsStore.delete_discarded_part(mut s: StatsStore, part_id: str) needs { std.sys.Fs } fails { Problem } {
+    let _ = s.db.exec_params("DELETE FROM discarded_parts WHERE part_id=?;", [bsqlite.OwnedVal.text(part_id)]) catch {
+        _ => fail operational("cannot clear discarded part")
+    }
+}
+
+pub fn StatsStore.coverage_json(mut s: StatsStore) -> str needs { std.sys.Fs } fails { Problem } {
+    let sql = if s.version >= 2 {
+        "WITH keys AS (
+            SELECT chat_id, source FROM daily_stats
+            UNION SELECT chat_id, 'telegram' FROM period_stats
+            UNION SELECT chat_id, 'telegram' FROM post_stats
+            UNION SELECT chat_id, 'telegram' FROM channel_samples
+        )
+        SELECT k.chat_id, k.source,
+            coalesce((SELECT min(day) FROM daily_stats d WHERE d.chat_id=k.chat_id AND d.source=k.source),
+                     CASE WHEN k.source='telegram' THEN (SELECT date(min(saved_at),'unixepoch') FROM channel_samples c WHERE c.chat_id=k.chat_id) ELSE '' END, ''),
+            coalesce((SELECT max(day) FROM daily_stats d WHERE d.chat_id=k.chat_id AND d.source=k.source),
+                     CASE WHEN k.source='telegram' THEN (SELECT date(max(saved_at),'unixepoch') FROM channel_samples c WHERE c.chat_id=k.chat_id) ELSE '' END, ''),
+            (SELECT count(*) FROM daily_stats d WHERE d.chat_id=k.chat_id AND d.source=k.source),
+            CASE WHEN k.source='telegram' THEN (SELECT count(*) FROM (SELECT DISTINCT period_start, period_end FROM period_stats p WHERE p.chat_id=k.chat_id)) ELSE 0 END,
+            CASE WHEN k.source='telegram' THEN (SELECT count(*) FROM post_stats ps WHERE ps.chat_id=k.chat_id) ELSE 0 END,
+            max(
+                coalesce((SELECT max(saved_at) FROM daily_stats d WHERE d.chat_id=k.chat_id AND d.source=k.source), 0),
+                CASE WHEN k.source='telegram' THEN coalesce((SELECT max(saved_at) FROM period_stats p WHERE p.chat_id=k.chat_id), 0) ELSE 0 END,
+                CASE WHEN k.source='telegram' THEN coalesce((SELECT max(saved_at) FROM post_stats ps WHERE ps.chat_id=k.chat_id), 0) ELSE 0 END,
+                CASE WHEN k.source='telegram' THEN coalesce((SELECT max(saved_at) FROM channel_samples c WHERE c.chat_id=k.chat_id), 0) ELSE 0 END
+            )
+        FROM keys k ORDER BY k.chat_id, k.source;"
+    } else {
+        "WITH keys AS (
+            SELECT chat_id, source FROM daily_stats
+            UNION SELECT chat_id, 'telegram' FROM period_stats
+            UNION SELECT chat_id, 'telegram' FROM post_stats
+        )
+        SELECT k.chat_id, k.source,
+            coalesce((SELECT min(day) FROM daily_stats d WHERE d.chat_id=k.chat_id AND d.source=k.source), ''),
+            coalesce((SELECT max(day) FROM daily_stats d WHERE d.chat_id=k.chat_id AND d.source=k.source), ''),
+            (SELECT count(*) FROM daily_stats d WHERE d.chat_id=k.chat_id AND d.source=k.source),
+            CASE WHEN k.source='telegram' THEN (SELECT count(*) FROM (SELECT DISTINCT period_start, period_end FROM period_stats p WHERE p.chat_id=k.chat_id)) ELSE 0 END,
+            CASE WHEN k.source='telegram' THEN (SELECT count(*) FROM post_stats ps WHERE ps.chat_id=k.chat_id) ELSE 0 END,
+            max(
+                coalesce((SELECT max(saved_at) FROM daily_stats d WHERE d.chat_id=k.chat_id AND d.source=k.source), 0),
+                CASE WHEN k.source='telegram' THEN coalesce((SELECT max(saved_at) FROM period_stats p WHERE p.chat_id=k.chat_id), 0) ELSE 0 END,
+                CASE WHEN k.source='telegram' THEN coalesce((SELECT max(saved_at) FROM post_stats ps WHERE ps.chat_id=k.chat_id), 0) ELSE 0 END
+            )
+        FROM keys k ORDER BY k.chat_id, k.source;"
+    }
+    let rows = s.db.query(sql) catch { _ => fail operational("cannot query archive coverage") }
+    let out = "["
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let chat = cell_i64(rows, i, 0)
+        let src = cell_str(rows, i, 1)
+        let first_day = cell_str(rows, i, 2)
+        let last_day = cell_str(rows, i, 3)
+        let dp = cell_i64(rows, i, 4)
+        let periods = cell_i64(rows, i, 5)
+        let ps = cell_i64(rows, i, 6)
+        let last_saved = cell_i64(rows, i, 7)
+        out.push("{\"chat\":$chat,\"source\":${std.json.encode(src)}")
+        if !first_day.is_empty() { out.push(",\"first_day\":${std.json.encode(first_day)}") }
+        if !last_day.is_empty() { out.push(",\"last_day\":${std.json.encode(last_day)}") }
+        out.push(",\"daily_points\":$dp,\"periods\":$periods,\"post_samples\":$ps,\"last_saved\":$last_saved}")
+    }
+    out.push("]")
+    out
+}
+
+pub fn StatsStore.progress_json(mut s: StatsStore) -> str needs { std.sys.Fs } fails { Problem } {
+    if s.version < 2 { return "[]" }
+    let saved_expr = if s.version >= 3 { "m.received" } else { "0" }
+    let sql = "SELECT t.chat_id, (t.before_id = -1),
+        (SELECT count(*) FROM posts p WHERE p.chat_id = t.chat_id),
+        count(m.path),
+        count(m.post_id) - count(m.path),
+        coalesce(sum(CASE WHEN m.path IS NULL THEN $saved_expr ELSE m.size END), 0),
+        coalesce(sum(m.size), 0)
+    FROM tracked_channels t LEFT JOIN media_files m ON m.chat_id = t.chat_id
+    GROUP BY t.chat_id ORDER BY t.chat_id;"
+    let rows = s.db.query(sql) catch { _ => fail operational("cannot query archive progress") }
+    let out = "["
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        let chat = cell_i64(rows, i, 0)
+        let done = cell_i64(rows, i, 1) != 0
+        let posts = cell_i64(rows, i, 2)
+        let files = cell_i64(rows, i, 3)
+        let pending = cell_i64(rows, i, 4)
+        let saved_b = cell_i64(rows, i, 5)
+        let total_b = cell_i64(rows, i, 6)
+        out.push("{\"chat\":$chat,\"history_complete\":$done,\"posts\":$posts,\"files\":$files,\"pending_files\":$pending,\"saved_bytes\":$saved_b,\"total_bytes\":$total_b}")
+    }
+    out.push("]")
+    out
+}
+
+test "bsqlite v1-v3 schema, triggers, tracking, post versioning, and media checkpoints" {
+    provide { std.sys.Host, std.os.Libc, Posix } {
+        let dir = std.r#test.TempDir.with_prefix("clit-stats-")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let db_path = "${dir.path()}/stats.sqlite"
+        let s = StatsStore.open(db_path, false)?
+        defer StatsStore.close(move s)
+
+        let t = s.track(-1001234567890, "@NewsChan", "full")?
+        assert t.chat == -1001234567890 && t.username == "NewsChan" && t.archive == "full"
+        assert s.list()?.len() == 1
+
+        // Save post + large media -> checkpoint -> untrack fires cancel_downloads + discard_transfer!
+        let _ = s.db.exec("BEGIN;")?
+        s.save_posts_in_tx(-1001234567890, "full", [ArchivePostRow {
+            id: 10i32, date: 1700000000i32, has_content: true, text: "hello",
+            media_json: .Some("{\"kind\":\"document\",\"size\":5000000}"),
+            media_id: 999, media_size: 5000000, downloadable: true,
+        }], [], 1700000100)?
+        let _ = s.db.exec("COMMIT;")?
+
+        let tr_opt = s.next_transfer(0, 1700000200)?
+        assert tr_opt.is_some()
+        let .Some(tr) = tr_opt else { assert false; return }
+        s.checkpoint(tr, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", ARCHIVE_PART_SIZE)?
+        assert s.has_pending(-1001234567890)?
+
+        // Untrack triggers cancel_downloads -> discard_transfer!
+        let _ = s.untrack("-1001234567890")?
+        assert !s.has_pending(-1001234567890)?
+        let disc = s.discarded_parts()?
+        assert disc.len() == 1 && disc[0].1 == "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    }
+}

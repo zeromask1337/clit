@@ -10,7 +10,7 @@ class HomebrewTest < Minitest::Test
       key = OpenSSL::PKey::RSA.new(File.read("#{dir}/key"))
       render = ->(tag = "v1.1.0") { verified_formula(tag, dir, installer: "#{dir}/install.sh") }
       sums = "#{dir}/SHA256SUMS"
-      targets = %w[darwin_amd64 darwin_arm64 linux_amd64 linux_arm64]
+      targets = %w[darwin_arm64 linux_amd64 linux_arm64]
       entries = targets.map do |target|
         name = "clit_v1.1.0_#{target}.tar.gz"
         File.write("#{dir}/#{name}", target)
@@ -22,7 +22,7 @@ class HomebrewTest < Minitest::Test
       end
       sign.call(entries.join)
       formula = render.call
-      assert_equal 4, formula.scan(/^ +url /).size
+      assert_equal 3, formula.scan(/^ +url /).size
       entries.each do |entry|
         digest, name = entry.split
         url = "https://github.com/zeromask1337/clit/releases/download/v1.1.0/#{name}"

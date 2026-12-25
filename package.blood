@@ -1,0 +1,19 @@
+Package {
+    name: "clit"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["fork", "setsid", "pipe", "dup2", "_exit", "chmod", "link", "ftruncate", "geteuid", "isatty", "tcgetattr", "tcsetattr"]
+    }
+    entry: "clit.main"
+    deps: [
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

@@ -1,0 +1,697 @@
+namespace clit
+
+// Telegram peer model, access-hash cache, TL input/output converters,
+// multi-DC authorization export/import, and Updates -> EventBus translation.
+
+pub struct PeerInfo {
+    id: i64 = 0
+    kind: str = "" // "user", "bot", "group", "supergroup", "channel"
+    name: str = ""
+    username: str = ""
+    hash: i64 = 0
+    self_user: bool = false
+    forum: bool = false
+    last_id: i32 = 0i32
+    last_date: i32 = 0i32
+    unread: i32 = 0i32
+    unread_mark: bool = false
+    mentions: i32 = 0i32
+    pinned: bool = false
+    archived: bool = false
+    mute_until: i32 = 0i32
+}
+
+pub fn PeerInfo.to_json(p: PeerInfo) -> str {
+    let out = "{\"id\":${p.id},\"kind\":${std.json.encode(p.kind)}"
+    if !p.name.is_empty() { out.push(",\"name\":${std.json.encode(p.name)}") }
+    if !p.username.is_empty() { out.push(",\"username\":${std.json.encode(p.username)}") }
+    if p.self_user { out.push(",\"self\":true") }
+    if p.forum { out.push(",\"forum\":true") }
+    if p.last_id != 0i32 { out.push(",\"last_id\":${p.last_id}") }
+    if p.last_date != 0i32 { out.push(",\"last_date\":${p.last_date}") }
+    if p.unread != 0i32 { out.push(",\"unread\":${p.unread}") }
+    if p.unread_mark { out.push(",\"unread_mark\":true") }
+    if p.mentions != 0i32 { out.push(",\"mentions\":${p.mentions}") }
+    if p.pinned { out.push(",\"pinned\":true") }
+    if p.archived { out.push(",\"archived\":true") }
+    if p.mute_until != 0i32 { out.push(",\"mute_until\":${p.mute_until}") }
+    out.push("}")
+    out
+}
+
+priv fn channel_tdlib_id(plain_id: i64) -> i64 { -1000000000000 - plain_id }
+priv fn channel_plain_id(tdlib_id: i64) -> i64 { -tdlib_id - 1000000000000 }
+priv fn is_channel_id(id: i64) -> bool { id < -1000000000000 && id > -2000000000000 }
+priv fn is_chat_id(id: i64) -> bool { id < 0 && id > -1000000000000 }
+priv fn is_user_id(id: i64) -> bool { id > 0 && id < 1099511627776 }
+
+priv fn tl_peer_id(o: TlObj) -> i64 {
+    if o.cid == CT_PEER_USER { o.i64("user_id") }
+    else if o.cid == CT_PEER_CHAT { -o.i64("chat_id") }
+    else if o.cid == CT_PEER_CHANNEL { channel_tdlib_id(o.i64("channel_id")) }
+    else { 0 }
+}
+
+priv fn write_input_peer(mut w: TlWriter, p: PeerInfo) {
+    if p.self_user {
+        w.u32(CT_INPUT_PEER_SELF)
+    } else if p.kind == "group" {
+        w.u32(CT_INPUT_PEER_CHAT)
+        w.i64(-p.id)
+    } else if p.kind is "supergroup" | "channel" {
+        w.u32(CT_INPUT_PEER_CHANNEL)
+        w.i64(channel_plain_id(p.id))
+        w.i64(p.hash)
+    } else if p.id > 0 {
+        w.u32(CT_INPUT_PEER_USER)
+        w.i64(p.id)
+        w.i64(p.hash)
+    } else {
+        w.u32(CT_INPUT_PEER_EMPTY)
+    }
+}
+
+priv fn write_input_channel(mut w: TlWriter, p: PeerInfo) {
+    w.u32(CT_INPUT_CHANNEL)
+    w.i64(channel_plain_id(p.id))
+    w.i64(p.hash)
+}
+
+priv fn write_input_user(mut w: TlWriter, p: PeerInfo) {
+    if p.self_user {
+        w.u32(CT_INPUT_USER_SELF)
+    } else {
+        w.u32(CT_INPUT_USER)
+        w.i64(p.id)
+        w.i64(p.hash)
+    }
+}
+
+priv fn write_offset_peer(mut w: TlWriter, c: MtClient, id: i64) {
+    let p_opt: Option<PeerInfo> = if id != 0 { try c.peers.get(id) } else { .None }
+    if p_opt is .Some(p) {
+        write_input_peer(mut w, p)
+        return
+    }
+    if is_user_id(id) {
+        w.u32(CT_INPUT_PEER_USER)
+        w.i64(id)
+        w.i64(0)
+    } else if is_chat_id(id) {
+        w.u32(CT_INPUT_PEER_CHAT)
+        w.i64(-id)
+    } else if is_channel_id(id) {
+        w.u32(CT_INPUT_PEER_CHANNEL)
+        w.i64(channel_plain_id(id))
+        w.i64(0)
+    } else {
+        w.u32(CT_INPUT_PEER_EMPTY)
+    }
+}
+
+priv fn random_i64() -> i64 needs { std.sys.Random } fails { Problem } {
+    let b = std.sys.Random.bytes(8) catch { _ => fail operational("random source failed") }
+    let r = TlReader.new(move b)
+    let v = r.i64()?
+    if v == 0 { 1 } else { v }
+}
+
+priv fn user_display_name(u: TlObj) -> str {
+    let first = u.str("first_name")
+    let last = u.str("last_name")
+    if !first.is_empty() && !last.is_empty() { "$first $last" }
+    else if !first.is_empty() { first }
+    else { last }
+}
+
+priv fn peer_from_user(u: TlObj) -> Option<PeerInfo> {
+    if u.cid != CT_USER { return .None }
+    let id = u.i64("id")
+    if id <= 0 { return .None }
+    let uname = u.str("username")
+    if uname.is_empty() {
+        for un in u.objs("usernames") {
+            if un.bool("active") {
+                uname = un.str("username")
+                break
+            }
+        }
+    }
+    .Some(PeerInfo {
+        id,
+        kind: if u.bool("bot") { "bot" } else { "user" },
+        name: user_display_name(u),
+        username: move uname,
+        hash: u.i64("access_hash"),
+        self_user: u.bool("self"),
+    })
+}
+
+priv fn peer_from_chat(ch: TlObj) -> Option<PeerInfo> {
+    if ch.cid == CT_CHAT {
+        let id = ch.i64("id")
+        if id <= 0 { return .None }
+        return .Some(PeerInfo { id: -id, kind: "group", name: ch.str("title") })
+    }
+    if ch.cid == CT_CHANNEL {
+        let id = ch.i64("id")
+        if id <= 0 { return .None }
+        let is_super = ch.bool("megagroup") && !ch.bool("broadcast")
+        let uname = ch.str("username")
+        if uname.is_empty() {
+            for un in ch.objs("usernames") {
+                if un.bool("active") {
+                    uname = un.str("username")
+                    break
+                }
+            }
+        }
+        return .Some(PeerInfo {
+            id: channel_tdlib_id(id),
+            kind: if is_super { "supergroup" } else { "channel" },
+            name: ch.str("title"),
+            username: move uname,
+            hash: ch.i64("access_hash"),
+            forum: ch.bool("forum"),
+        })
+    }
+    .None
+}
+
+// =========================================================================
+// High-Level MTProto Client (Peer Cache + Multi-DC + Updates)
+// =========================================================================
+
+pub struct MtClient {
+    conn: MtConn
+    sess: SessionData
+    sess_path: str
+    dir: str
+    profile: str
+    account: AccountConfig
+    peers: Map<i64, PeerInfo> = Map.new()
+    self_peer: Option<PeerInfo> = .None
+    shutdown_requested: bool = false
+}
+
+pub fn MtClient.close(move c: MtClient) needs { std.sys.Net } {
+    MtConn.close(move c.conn)
+}
+
+pub fn MtClient.start(dir: str, profile: str) -> MtClient
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Net, Posix } fails { Problem } {
+    let acc = load_account(dir, profile)?
+    let sess_path = "$dir/session.json"
+    let sess_opt = load_session_file(sess_path)?
+    let .Some(sess) = sess_opt else { fail operational(NO_LOGIN.clone()) }
+    if sess.auth_key.len() != 256 || sess.auth_key_id.len() != 8 {
+        fail operational("invalid saved session, run clit login")
+    }
+    let conn = MtConn.connect(
+        sess.dc, sess.addr, acc.app_id, sess.auth_key, sess.auth_key_id,
+        sess.salt, sess.time_offset, false, 25_000_000_000
+    )?
+    let client = MtClient {
+        conn,
+        sess,
+        sess_path,
+        dir: dir.clone(),
+        profile: profile.clone(),
+        account: acc,
+    }
+    // Verify identity on startup via users.getUsers([inputUserSelf])
+    let w = TlWriter.new()
+    w.u32(FN_USERS_GET_USERS)
+    w.vec_hdr(1)
+    w.u32(CT_INPUT_USER_SELF)
+    let res = client.conn.invoke(w.buf.view_of(), 20_000_000_000) catch {
+        p => { MtClient.close(move client); fail p }
+    }
+    for u in res.objs("items") {
+        if peer_from_user(u) is .Some(p) {
+            if p.self_user {
+                if p.kind == "bot" || (client.account.user_id != 0 && p.id != client.account.user_id) {
+                    MtClient.close(move client)
+                    fail operational("session does not match this profile")
+                }
+                client.peers.insert(p.id, p.clone())
+                client.self_peer = .Some(move p)
+            }
+        }
+    }
+    // Subscribe this session to live MTProto push updates (required by Telegram before pushing updates)
+    let ws = TlWriter.new()
+    ws.u32(FN_UPDATES_GET_STATE)
+    let _ = try client.conn.invoke(ws.buf.view_of(), 10_000_000_000)
+    client.persist_session() catch { _ => () }
+    client
+}
+
+pub fn MtClient.persist_session(mut c: MtClient)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Random, Posix } fails { Problem } {
+    c.sess.dc = c.conn.dc
+    c.sess.auth_key = c.conn.auth_key.clone()
+    c.sess.auth_key_id = c.conn.auth_key_id.clone()
+    c.sess.salt = c.conn.salt
+    c.sess.time_offset = c.conn.time_offset
+    save_session_file(c.sess_path, c.sess)?
+}
+
+pub fn MtClient.invoke(mut c: MtClient, query: [u8], timeout_ns: u64) -> TlObj
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    c.conn.invoke(query, timeout_ns)?
+}
+
+pub fn MtClient.open_dc_conn(mut c: MtClient, target_dc: i32, timeout_ns: u64) -> MtConn
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Fs, Posix } fails { Problem } {
+    let .Some((_, _, addr)) = dc_ipv4(target_dc, false) else { fail operational("unknown Telegram DC $target_dc") }
+    let existing: Option<DcAuthKey> = try c.sess.dcs.get(target_dc)
+    let (ak, akid, salt, authed): (Vec<u8>, Vec<u8>, i64, bool) = match existing {
+        .Some(dk) => (dk.auth_key, dk.auth_key_id, dk.salt, dk.authorized),
+        .None => ([], [], 0, false)
+    }
+    let dc_conn = MtConn.connect(target_dc, addr, c.account.app_id, ak, akid, salt, c.conn.time_offset, false, timeout_ns)?
+    if !authed && target_dc != c.conn.dc {
+        let auth_res: Result<(), Problem> = try {
+            let we = TlWriter.new()
+            we.u32(FN_AUTH_EXPORT_AUTHORIZATION)
+            we.i32(target_dc)
+            let exp = c.conn.invoke(we.buf.view_of(), timeout_ns)?
+            let wi = TlWriter.new()
+            wi.u32(FN_AUTH_IMPORT_AUTHORIZATION)
+            wi.i64(exp.i64("id"))
+            wi.bytes(exp.bytes("bytes").view_of())
+            let _ = dc_conn.invoke(wi.buf.view_of(), timeout_ns)?
+        }
+        if auth_res is .Err(e) {
+            MtConn.close(move dc_conn)
+            fail e
+        }
+    }
+    c.sess.dcs.insert(target_dc, DcAuthKey {
+        auth_key: dc_conn.auth_key.clone(),
+        auth_key_id: dc_conn.auth_key_id.clone(),
+        salt: dc_conn.salt,
+        authorized: true,
+    })
+    c.persist_session() catch { _ => () }
+    dc_conn
+}
+
+pub fn MtClient.invoke_on_dc(mut c: MtClient, target_dc: i32, _media: bool, query: [u8], timeout_ns: u64) -> TlObj
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Fs, Posix } fails { Problem } {
+    if target_dc == c.conn.dc {
+        return c.conn.invoke(query, timeout_ns)?
+    }
+    let dc_conn = c.open_dc_conn(target_dc, timeout_ns)?
+    defer MtConn.close(move dc_conn)
+    dc_conn.invoke(query, timeout_ns)?
+}
+
+pub fn MtClient.ingest_entities(mut c: MtClient, users: Vec<TlObj>, chats: Vec<TlObj>) {
+    for u in users {
+        if u.bool("min") { continue }
+        if peer_from_user(u) is .Some(p) {
+            if p.self_user { c.self_peer = .Some(p.clone()) }
+            c.peers.insert(p.id, move p)
+        }
+    }
+    for ch in chats {
+        if ch.bool("min") { continue }
+        if peer_from_chat(ch) is .Some(p) {
+            c.peers.insert(p.id, move p)
+        }
+    }
+}
+
+pub fn MtClient.peer_name(c: MtClient, id: i64) -> str {
+    let p_opt: Option<PeerInfo> = try c.peers.get(id)
+    match p_opt {
+        .Some(p) => p.name,
+        .None => ""
+    }
+}
+
+pub fn MtClient.warm_dialogs(mut c: MtClient, timeout_ns: u64)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let w = TlWriter.new()
+    w.u32(FN_MESSAGES_GET_DIALOGS)
+    w.u32(0u32) // flags
+    w.i32(0i32) // offset_date
+    w.i32(0i32) // offset_id
+    w.u32(CT_INPUT_PEER_EMPTY)
+    w.i32(100i32) // limit
+    w.i64(0) // hash
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities(res.objs("users"), res.objs("chats"))
+}
+
+pub fn MtClient.resolve(mut c: MtClient, target: str, timeout_ns: u64) -> PeerInfo
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    if target == "me" {
+        if c.self_peer is .Some(me) { return me.clone() }
+        let w = TlWriter.new()
+        w.u32(FN_USERS_GET_USERS)
+        w.vec_hdr(1)
+        w.u32(CT_INPUT_USER_SELF)
+        let res = c.invoke(w.buf.view_of(), timeout_ns)?
+        c.ingest_entities(res.objs("items"), [])
+        if c.self_peer is .Some(me) { return me.clone() }
+        fail operational("cannot resolve current account")
+    }
+    let id = decimal(target)
+    if id != 0 {
+        let cached: Option<PeerInfo> = try c.peers.get(id)
+        if cached is .Some(p) { return p }
+        // Cold-session fallback: warm dialogs once
+        c.warm_dialogs(timeout_ns) catch { _ => () }
+        let retry: Option<PeerInfo> = try c.peers.get(id)
+        if retry is .Some(p) { return p }
+        // Try basic chat or zero-hash lookup
+        if is_chat_id(id) {
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_GET_CHATS)
+            w.vec_hdr(1)
+            w.i64(-id)
+            let res = c.invoke(w.buf.view_of(), timeout_ns)?
+            c.ingest_entities([], res.objs("chats"))
+            let found: Option<PeerInfo> = try c.peers.get(id)
+            if found is .Some(p) { return p }
+        }
+        fail operational("peer $target not found in session cache, list dialogs or use a username first")
+    }
+    let name = target.strip_prefix("@") ?? target.clone()
+    let w = TlWriter.new()
+    w.u32(FN_CONTACTS_RESOLVE_USERNAME)
+    w.u32(0u32) // flags
+    w.str(name)
+    let res = c.invoke(w.buf.view_of(), timeout_ns)?
+    c.ingest_entities(res.objs("users"), res.objs("chats"))
+    let pid = tl_peer_id(res.obj("peer"))
+    let found: Option<PeerInfo> = try c.peers.get(pid)
+    let .Some(p) = found else { fail operational("username $target not found") }
+    p
+}
+
+pub fn MtClient.resolve_channel(mut c: MtClient, target: str, timeout_ns: u64) -> PeerInfo
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let p = c.resolve(target, timeout_ns)?
+    if !(p.kind is "channel" | "supergroup") {
+        fail operational("expected a channel or supergroup")
+    }
+    p
+}
+
+// =========================================================================
+// Media / Button / Reaction / Message JSON formatting
+// =========================================================================
+
+priv fn tl_media_info(m: TlObj) -> (str, str, str, i64, i64, bool) {
+    // Returns (kind, name, mime, size, media_id, has_media)
+    if m.cid == 0u32 || m.cid == CT_MESSAGE_MEDIA_EMPTY { return ("", "", "", 0, 0, false) }
+    if m.cid == CT_MESSAGE_MEDIA_PHOTO {
+        let ph = m.obj("photo")
+        let size: i64 = 0
+        for sz in ph.objs("sizes") {
+            if sz.cid == CT_PHOTO_SIZE {
+                let s = sz.i32("size").to_i64()
+                if s > size { size = s }
+            } else if sz.cid == CT_PHOTO_SIZE_PROGRESSIVE {
+                for s in sz.i32s("sizes") {
+                    if s.to_i64() > size { size = s.to_i64() }
+                }
+            }
+        }
+        return ("photo", "", "image/jpeg", size, ph.i64("id"), true)
+    }
+    if m.cid == CT_MESSAGE_MEDIA_DOCUMENT {
+        let doc = m.obj("document")
+        let kind = "document"
+        let fname = ""
+        for attr in doc.objs("attributes") {
+            if attr.cid == CT_DOCUMENT_ATTRIBUTE_FILENAME { fname = attr.str("file_name") }
+            else if attr.cid == CT_DOCUMENT_ATTRIBUTE_VIDEO { kind = "video" }
+            else if attr.cid == CT_DOCUMENT_ATTRIBUTE_STICKER { kind = "sticker" }
+            else if attr.cid == CT_DOCUMENT_ATTRIBUTE_AUDIO {
+                kind = if attr.bool("voice") { "voice" } else { "audio" }
+            }
+        }
+        return (move kind, move fname, doc.str("mime_type"), doc.i64("size"), doc.i64("id"), true)
+    }
+    if m.cid == CT_MESSAGE_MEDIA_WEB_PAGE { return ("webpage", "", "", 0, 0, true) }
+    if m.cid == CT_MESSAGE_MEDIA_POLL { return ("poll", "", "", 0, 0, true) }
+    ("other", "", "", 0, 0, true)
+}
+
+priv fn tl_media_json(m: TlObj) -> str {
+    let (kind, name, mime, size, _, ok) = tl_media_info(m)
+    if !ok { return "" }
+    let out = "{\"kind\":${std.json.encode(kind)}"
+    if !name.is_empty() { out.push(",\"name\":${std.json.encode(name)}") }
+    if !mime.is_empty() { out.push(",\"mime\":${std.json.encode(mime)}") }
+    if size > 0 { out.push(",\"size\":$size") }
+    out.push("}")
+    out
+}
+
+priv fn tl_reactions_json(reac: TlObj) -> str {
+    if reac.cid != CT_MESSAGE_REACTIONS { return "" }
+    let items: Vec<str> = []
+    for rc in reac.objs("results") {
+        let r = rc.obj("reaction")
+        if r.cid == CT_REACTION_EMOJI {
+            let emoji = r.str("emoticon")
+            let cnt = rc.i32("count")
+            let chosen = rc.has("chosen_order")
+            let s = "{\"emoji\":${std.json.encode(emoji)},\"count\":$cnt"
+            if chosen { s.push(",\"chosen\":true") }
+            s.push("}")
+            items.push(move s)
+        }
+    }
+    if items.is_empty() { return "" }
+    "[${std.text.join(items, ",")}]"
+}
+
+priv fn tl_buttons_json(markup: TlObj) -> (str, Vec<(str, Vec<u8>)>) {
+    let json_items: Vec<str> = []
+    let callbacks: Vec<(str, Vec<u8>)> = []
+    if !(markup.cid is CT_REPLY_INLINE_MARKUP | CT_REPLY_KEYBOARD_MARKUP) { return ("", []) }
+    for row in markup.objs("rows") {
+        for btn in row.objs("buttons") {
+            let label = btn.str("text")
+            let btype = btn.obj("type")
+            let (kind, url) = if btype.cid == CT_INLINE_BUTTON_TYPE_CALLBACK {
+                callbacks.push((label.clone(), btype.bytes("data")))
+                ("callback", "")
+            } else if btype.cid == CT_INLINE_BUTTON_TYPE_URL {
+                ("url", btype.str("url"))
+            } else if btype.cid == CT_INLINE_BUTTON_TYPE_WEB_VIEW {
+                ("webview", btype.str("url"))
+            } else if btype.cid == CT_INLINE_BUTTON_TYPE_URL_AUTH {
+                ("url_auth", btype.str("url"))
+            } else if btype.cid == CT_INLINE_BUTTON_TYPE_DISABLED {
+                ("disabled", "")
+            } else {
+                ("reply", "")
+            }
+            let s = "{\"label\":${std.json.encode(label)},\"kind\":${std.json.encode(kind)}"
+            if !url.is_empty() { s.push(",\"url\":${std.json.encode(url)}") }
+            s.push("}")
+            json_items.push(move s)
+        }
+    }
+    if json_items.is_empty() { return ("", move callbacks) }
+    ("[${std.text.join(json_items, ",")}]", move callbacks)
+}
+
+priv fn tl_message_topic_reply(m: TlObj) -> (i32, i32) {
+    let rh = m.obj("reply_to")
+    if rh.cid != CT_MESSAGE_REPLY_HEADER { return (0i32, 0i32) }
+    let reply_id = rh.i32("reply_to_msg_id")
+    let top_id = rh.i32("reply_to_top_id")
+    let forum_topic = rh.bool("forum_topic")
+    let topic = if top_id > 0i32 { top_id } else if forum_topic { reply_id } else { 0i32 }
+    (topic, reply_id)
+}
+
+priv fn tl_message_to_json(m: TlObj, c: MtClient) -> str {
+    let id = m.i32("id")
+    let chat = tl_peer_id(m.obj("peer_id"))
+    let from = tl_peer_id(m.obj("from_id"))
+    if from == 0 && is_user_id(chat) && !m.bool("out") { from = chat }
+    let date = m.i32("date")
+    let service = m.cid == CT_MESSAGE_SERVICE
+    let out_flag = m.bool("out")
+    let pinned = m.bool("pinned")
+    let edited = m.i32("edit_date") > 0i32
+    let text = m.str("message")
+    let (topic, reply_to) = tl_message_topic_reply(m)
+    let chat_name = c.peer_name(chat)
+    let from_name = c.peer_name(from)
+    let media_j = tl_media_json(m.obj("media"))
+    let reac_j = tl_reactions_json(m.obj("reactions"))
+    let (btns_j, _) = tl_buttons_json(m.obj("reply_markup"))
+
+    let s = "{\"id\":$id"
+    if chat != 0 { s.push(",\"chat\":$chat") }
+    if !chat_name.is_empty() { s.push(",\"chat_name\":${std.json.encode(chat_name)}") }
+    if !from_name.is_empty() { s.push(",\"from_name\":${std.json.encode(from_name)}") }
+    if date != 0i32 { s.push(",\"date\":$date") }
+    if service { s.push(",\"service\":true") }
+    if pinned { s.push(",\"pinned\":true") }
+    if !media_j.is_empty() { s.push(",\"media\":$media_j") }
+    if !reac_j.is_empty() { s.push(",\"reactions\":$reac_j") }
+    if from != 0 { s.push(",\"from\":$from") }
+    if topic != 0i32 { s.push(",\"topic\":$topic") }
+    if reply_to != 0i32 { s.push(",\"reply_to\":$reply_to") }
+    if !text.is_empty() { s.push(",\"text\":${std.json.encode(text)}") }
+    if edited { s.push(",\"edited\":true") }
+    if out_flag { s.push(",\"out\":true") }
+    if !btns_j.is_empty() { s.push(",\"buttons\":$btns_j") }
+    s.push("}")
+    s
+}
+
+priv fn write_input_filter(mut w: TlWriter, name: str) {
+    let cid = tl_filter_cid(name)
+    w.u32(cid)
+    if cid == CT_INPUT_MESSAGES_FILTER_PHONE_CALLS {
+        w.u32(0u32)
+    }
+}
+
+priv fn tl_filter_cid(name: str) -> u32 {
+    match name {
+        "photo" => CT_INPUT_MESSAGES_FILTER_PHOTOS,
+        "video" => CT_INPUT_MESSAGES_FILTER_VIDEO,
+        "photo-video" => CT_INPUT_MESSAGES_FILTER_PHOTO_VIDEO,
+        "document" => CT_INPUT_MESSAGES_FILTER_DOCUMENT,
+        "url" => CT_INPUT_MESSAGES_FILTER_URL,
+        "gif" => CT_INPUT_MESSAGES_FILTER_GIF,
+        "voice" => CT_INPUT_MESSAGES_FILTER_VOICE,
+        "music" => CT_INPUT_MESSAGES_FILTER_MUSIC,
+        "round-video" => CT_INPUT_MESSAGES_FILTER_ROUND_VIDEO,
+        "round-voice" => CT_INPUT_MESSAGES_FILTER_ROUND_VOICE,
+        "chat-photo" => CT_INPUT_MESSAGES_FILTER_CHAT_PHOTOS,
+        "call" => CT_INPUT_MESSAGES_FILTER_PHONE_CALLS,
+        "mention" => CT_INPUT_MESSAGES_FILTER_MY_MENTIONS,
+        "geo" => CT_INPUT_MESSAGES_FILTER_GEO,
+        "contact" => CT_INPUT_MESSAGES_FILTER_CONTACTS,
+        "pinned" => CT_INPUT_MESSAGES_FILTER_PINNED,
+        "poll" => CT_INPUT_MESSAGES_FILTER_POLL,
+        _ => CT_INPUT_MESSAGES_FILTER_EMPTY
+    }
+}
+
+pub fn MtClient.dispatch_updates(mut c: MtClient, batch: TlObj, mut bus: EventBus) {
+    if batch.cid == CT_UPDATES_TOO_LONG {
+        bus.gap(0)
+        return
+    }
+    if batch.cid is CT_UPDATES | CT_UPDATES_COMBINED {
+        c.ingest_entities(batch.objs("users"), batch.objs("chats"))
+    }
+    let list: Vec<TlObj> = if batch.cid is CT_UPDATES | CT_UPDATES_COMBINED {
+        batch.objs("updates")
+    } else if batch.cid == CT_UPDATE_SHORT {
+        [batch.obj("update")]
+    } else if batch.cid == CT_UPDATE_SHORT_MESSAGE {
+        let id = batch.i32("id")
+        let uid = batch.i64("user_id")
+        let out_flag = batch.bool("out")
+        let text = batch.str("message")
+        let date = batch.i32("date")
+        let j = "{\"id\":$id,\"chat\":$uid,\"date\":$date,\"from\":$uid,\"text\":${std.json.encode(text)}}"
+        bus.publish(WireEvent { kind: "message", chat: uid, id, from: uid, date, text: move text, out: out_flag, json_msg: move j })
+        return
+    } else if batch.cid == CT_UPDATE_SHORT_CHAT_MESSAGE {
+        let id = batch.i32("id")
+        let chat = -batch.i64("chat_id")
+        let from = batch.i64("from_id")
+        let out_flag = batch.bool("out")
+        let text = batch.str("message")
+        let date = batch.i32("date")
+        let j = "{\"id\":$id,\"chat\":$chat,\"date\":$date,\"from\":$from,\"text\":${std.json.encode(text)}}"
+        bus.publish(WireEvent { kind: "message", chat, id, from, date, text: move text, out: out_flag, json_msg: move j })
+        return
+    } else { [] }
+
+    for u in list {
+        if u.cid is CT_UPDATE_NEW_MESSAGE | CT_UPDATE_NEW_CHANNEL_MESSAGE |
+                    CT_UPDATE_EDIT_MESSAGE | CT_UPDATE_EDIT_CHANNEL_MESSAGE {
+            let m = u.obj("message")
+            let edited = u.cid is CT_UPDATE_EDIT_MESSAGE | CT_UPDATE_EDIT_CHANNEL_MESSAGE
+            let chat = tl_peer_id(m.obj("peer_id"))
+            let from = tl_peer_id(m.obj("from_id"))
+            if from == 0 && is_user_id(chat) && !m.bool("out") { from = chat }
+            let (topic, reply_to) = tl_message_topic_reply(m)
+            let jm = tl_message_to_json(m, c)
+            bus.publish(WireEvent {
+                kind: if edited { "edit" } else { "message" },
+                chat,
+                id: m.i32("id"),
+                from,
+                topic,
+                reply_to,
+                date: m.i32("date"),
+                text: m.str("message"),
+                edited,
+                out: m.bool("out"),
+                service: m.cid == CT_MESSAGE_SERVICE,
+                json_msg: move jm,
+            })
+        } else if u.cid == CT_UPDATE_DELETE_CHANNEL_MESSAGES {
+            let chat = channel_tdlib_id(u.i64("channel_id"))
+            for mid in u.i32s("messages") {
+                bus.publish(WireEvent { kind: "delete", chat, id: mid, json_msg: "{\"id\":$mid,\"chat\":$chat}" })
+            }
+        } else if u.cid == CT_UPDATE_MESSAGE_REACTIONS {
+            let chat = tl_peer_id(u.obj("peer"))
+            let mid = u.i32("msg_id")
+            let top = u.i32("top_msg_id")
+            let rj = tl_reactions_json(u.obj("reactions"))
+            let jm = "{\"id\":$mid,\"chat\":$chat"
+            if top > 0i32 { jm.push(",\"topic\":$top") }
+            if !rj.is_empty() { jm.push(",\"reactions\":$rj") }
+            jm.push("}")
+            bus.publish(WireEvent { kind: "reactions", chat, id: mid, topic: top, json_msg: move jm })
+        } else if u.cid == CT_UPDATE_ENCRYPTION {
+            let ec = u.obj("chat")
+            let id = ec.i32("id")
+            if ec.cid == CT_ENCRYPTED_CHAT_REQUESTED &&
+               ec.i64("participant_id") == c.account.user_id &&
+               ec.i64("admin_id") != c.account.user_id {
+                bus.observe_secret_request(SecretReq { id, from: ec.i64("admin_id"), date: ec.i32("date") })
+            } else {
+                bus.observe_secret_request(SecretReq { id, from: 0, date: 0i32 })
+            }
+        }
+    }
+}
+
+priv fn extract_sent_msg_id(u: TlObj, random_id: i64) -> i32 {
+    if u.cid == CT_UPDATE_SHORT_SENT_MESSAGE { return u.i32("id") }
+    if u.cid == CT_UPDATE_SHORT {
+        let inner = u.obj("update")
+        if inner.cid == CT_UPDATE_MESSAGE_ID && (random_id == 0 || inner.i64("random_id") == random_id) {
+            return inner.i32("id")
+        }
+        if inner.cid is CT_UPDATE_NEW_MESSAGE | CT_UPDATE_NEW_CHANNEL_MESSAGE | CT_UPDATE_NEW_SCHEDULED_MESSAGE {
+            return inner.obj("message").i32("id")
+        }
+    }
+    if u.cid is CT_UPDATES | CT_UPDATES_COMBINED {
+        for item in u.objs("updates") {
+            if item.cid == CT_UPDATE_MESSAGE_ID && (random_id == 0 || item.i64("random_id") == random_id) {
+                return item.i32("id")
+            }
+        }
+        for item in u.objs("updates") {
+            if item.cid is CT_UPDATE_NEW_MESSAGE | CT_UPDATE_NEW_CHANNEL_MESSAGE | CT_UPDATE_NEW_SCHEDULED_MESSAGE {
+                return item.obj("message").i32("id")
+            }
+        }
+    }
+    0i32
+}

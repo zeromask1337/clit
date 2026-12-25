@@ -14,11 +14,11 @@ installer and specify a known signed version with `--version`.
 
 ## Rehearse and publish
 
-**CI** runs Go, version, installer, signing and Homebrew tests on every PR.
-PRs to `master` that change release inputs also stage the four archives in
-parallel. This checks the target platform and bundled files in every archive
-and runs `--version` and `commands` on the runner's native binary.
-Ordinary source builds still report `dev`.
+**CI** runs Blood, version, installer, signing and Homebrew tests on every PR.
+PRs to `master` that change release inputs also stage the three archives in
+parallel (`darwin_arm64`, `linux_arm64`, `linux_amd64`). This checks the target
+platform and bundled files in every archive and runs `--version` and `commands`
+on each runner's native binary. Ordinary source builds still report `dev`.
 
 1. In Actions, run **Release** on `master` with patch, minor or major.
    Leave **dry_run** checked to run the same tests and packaging checks and
@@ -40,7 +40,7 @@ For example, rehearse a patch with
 Use `-f dry_run=false` only when ready to publish.
 
 A separate runner downloads that build's archives and checksums. It hashes
-the four expected files again, compares the manifest byte for byte, signs it
+the three expected files again, compares the manifest byte for byte, signs it
 and verifies the signature against the public key in `install.sh`. It never
 runs the downloaded binaries. GitHub then publishes the archives, `SHA256SUMS`
 and `SHA256SUMS.sig`, tags the tested commit and uses its notes file verbatim.
@@ -49,10 +49,10 @@ and `SHA256SUMS.sig`, tags the tested commit and uses its notes file verbatim.
 
 After GitHub publication, **Homebrew** downloads the published assets with
 read access to Clit. It verifies the signature against the installer pin
-and hashes all four named archives to reproduce the signed manifest exactly.
+and hashes all three named archives to reproduce the signed manifest exactly.
 It never runs code from the downloads. It proposes `Formula/clit.rb` on a
 `clit-vX.Y.Z` branch against `zeromask1337/homebrew-tap:master`. Review the
-four URLs and digests before merging the tap PR. The formula installs the
+three URLs and digests before merging the tap PR. The formula installs the
 binary plus `share/clit/skills/clit/` and `share/clit/docs/` from the same
 archive. Check the installed formula with `brew test zeromask1337/tap/clit`.
 

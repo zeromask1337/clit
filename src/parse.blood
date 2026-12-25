@@ -1,0 +1,222 @@
+namespace clit
+
+// Keep explicit false distinct from absent. Required and disallowed flags
+// depend on presence, even when the value is the default.
+pub struct Request {
+    name: str = ""
+    target: str = ""
+    flags: Map<str, str> = Map.new()
+    files: Vec<str> = []
+    answers: Vec<str> = []
+    choices: Vec<i64> = []
+}
+
+pub fn Request.value(r: Request, key: str) -> str { r.flags.get(key) ?? "" }
+pub fn Request.on(r: Request, key: str) -> bool { r.value(key) == "true" }
+pub fn Request.number(r: Request, key: str) -> i64 { std.num.parse_i64(r.value(key)) ?? 0 }
+pub fn Request.timeout(r: Request) -> i64 {
+    if r.flags.contains("timeout") { r.number("timeout") } else { 10_000_000_000 }
+}
+
+// Go durations are a sum of decimal terms. Convert fractions from right
+// to left to truncate at nanoseconds without overflowing on long input.
+priv fn duration(s: str) -> i64 fails { std.Malformed } {
+    let i: u64 = if s.starts_with("-") || s.starts_with("+") { 1 } else { 0 }
+    if i == s.len() { fail std.Malformed { at: i } }
+    if s[i..s.len()] == "0" { return 0 }
+    let ns: i64 = 0
+    while i < s.len() {
+        let start = i
+        while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+        let digits = i - start
+        let whole = if digits > 0 {
+            std.num.parse_i64(s[start..i]) catch { _ => fail std.Malformed { at: i } }
+        } else { 0 }
+        let fraction = i < s.len() && s.byte(i) == '.'
+        if fraction { i += 1 }
+        let first = i
+        while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+        if digits == 0 && i == first { fail std.Malformed { at: i } }
+        let unit = i
+        while i < s.len() && !std.text.is_ascii_digit(s.byte(i)) && s.byte(i) != '.' { i += 1 }
+        let scale: i64 = match s[unit..i] {
+            "h" => 3_600_000_000_000,
+            "m" => 60_000_000_000,
+            "s" => 1_000_000_000,
+            "ms" => 1_000_000,
+            "us" | "µs" | "μs" => 1000,
+            "ns" => 1,
+            _ => fail std.Malformed { at: i }
+        }
+        let part: i64 = 0
+        let j = unit
+        while j > first {
+            j -= 1
+            part = (part + (s.byte(j).to_i64() - 48) * scale) / 10
+        }
+        if (std.i64.MAX - ns - part) / scale < whole { fail std.Malformed { at: i } }
+        ns += whole * scale + part
+    }
+    if s.starts_with("-") { -ns } else { ns }
+}
+
+pub fn Request.add(mut r: Request, key: str, raw: str) fails { Problem } {
+    if key == "file" && r.flags.contains(key) {
+        if raw.is_empty() || r.files.len() >= 9 { fail usage("media album requires 2–10 non-empty --file paths") }
+        r.files.push(raw.clone())
+        return
+    }
+    if key == "poll-answer" {
+        if r.answers.len() >= 12 { fail usage("provide at most 12 poll answers") }
+        r.answers.push(raw.clone())
+    } else if key == "poll-choice" {
+        let msg = "--poll-choice requires up to 100 decimal answer numbers"
+        if raw.len() > 400 { fail usage(msg) }
+        for item in raw.split(",") {
+            if r.choices.len() >= 100 { fail usage(msg) }
+            let n = std.num.parse_i64(item) catch { _ => fail usage(msg) }
+            r.choices.push(n)
+        }
+    } else if r.flags.contains(key) {
+        fail usage("duplicate --$key")
+    }
+    let value = match flag_type(key) {
+        "bool" => match raw {
+            "1" | "t" | "T" | "true" | "True" | "TRUE" => "true",
+            "0" | "f" | "F" | "false" | "False" | "FALSE" => "false",
+            _ => fail usage("invalid boolean for --$key")
+        },
+        "int" => {
+            let n = std.num.parse_i64(raw) catch { _ => fail usage("--$key requires a decimal integer") }
+            "$n"
+        },
+        "duration" => {
+            let ns = duration(raw) catch { _ => fail usage("invalid duration for --$key") }
+            "$ns"
+        },
+        _ => raw.clone()
+    }
+    r.flags.insert(key.clone(), move value)
+}
+
+priv fn scan(args: Vec<str>, mut r: Request) -> Vec<str> fails { Problem } {
+    let words: Vec<str> = []
+    let i: u64 = 0
+    let positional = false
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if positional || !arg.starts_with("-") || arg == "-" {
+            words.push(arg.clone())
+        } else if arg == "--" {
+            positional = true
+        } else if arg == "-h" {
+            r.add("help", "true")?
+        } else if arg.starts_with("--") {
+            let eq = arg.find("=") ?? arg.len()
+            let key = arg[2..eq].clone()
+            let kind = flag_type(key)
+            if kind.is_empty() { fail usage("unknown flag: --$key") }
+            if eq < arg.len() {
+                r.add(key, arg[eq+1..arg.len()].clone())?
+            } else if kind == "bool" {
+                r.add(key, "true")?
+            } else {
+                if i == args.len() { fail usage("flag needs an argument: --$key") }
+                if args[i].starts_with("--") || args[i] == "-h" {
+                    fail usage("--$key needs a value, use --$key=VALUE for text starting with flags")
+                }
+                r.add(key, args[i])?
+                i += 1
+            }
+        } else if (std.num.parse_i64(arg) ?? 0) < 0 {
+            r.add("chat", arg)?
+        } else {
+            fail usage("unknown shorthand flag in $arg")
+        }
+    }
+    words
+}
+
+priv fn parse(args: Vec<str>) -> Request fails { Problem } {
+    let r = Request {}
+    let words = scan(args, mut r)?
+    if r.on("version") { return Request { name: "version" } }
+    let offset: u64 = if !words.is_empty() && words[0] == "help" { 1 } else { 0 }
+    let help = r.on("help") || offset > 0 || args.is_empty()
+    let count = words.len() - offset
+    let used: u64 = 0
+    let path = ""
+    for i in 0..std.num.min(count, 3) {
+        if i > 0 { path.push(" ") }
+        path.push(words[offset+i])
+        if !signature(path).is_empty() && path.split(" ").len() == i+1 {
+            r.name = path.clone()
+            used = i+1
+        }
+    }
+    if help {
+        let topic = if used == 0 && count > 0 { words[offset].clone() } else { r.name.clone() }
+        return Request { name: "help", target: move topic }
+    }
+    if count == 0 { fail usage("missing command, try clit --help") }
+    if used == 0 { fail usage("unknown command, try clit --help") }
+    let name = r.name.clone()
+    if name != "media album" && !r.files.is_empty() { fail usage("duplicate --file") }
+    let spec = signature(name).split("|")
+    let allowed = spec[1].split(" ")
+    let keys: Vec<str> = []
+    for key in r.flags.keys_view() { keys.push(key.clone()) }
+    keys.sort()
+    let bad = ""
+    for key in keys {
+        if !allowed.contains(key) {
+            bad = "--$key cannot be used with $name"
+        } else if flag_type(key) == "string" && r.value(key).is_empty() {
+            bad = "--$key cannot be empty"
+        } else if r.value(key) == "0" {
+            if key is "message" | "reply-to" | "before" | "after" | "topic" | "folder" {
+                bad = "--$key requires a positive ID"
+            } else if key is "until" | "invite-limit" {
+                bad = "--$key must be positive"
+            }
+        }
+    }
+    if !bad.is_empty() { fail usage(move bad) }
+    if !spec[0].is_empty() && !r.flags.contains("chat") && !(spec[0] == "[CHAT]" && count == used) {
+        if count != used + 1 || words[used].is_empty() {
+            fail usage("$name requires one ${std.text.ascii_lower_str(spec[0])}")
+        }
+        r.target = words[used].clone()
+    } else if count != used {
+        fail usage("unexpected positional argument")
+    } else {
+        r.target = r.value("chat")
+    }
+    for key in spec[2].split(" ") {
+        if !key.is_empty() && !r.flags.contains(key) { fail usage("$name requires --$key") }
+    }
+    if r.on("stdin") && r.flags.contains("text") { fail usage("choose --text or --stdin") }
+    r
+}
+
+test "signed targets and decimal IDs" {
+    let r = parse(["reply", "-123", "--message=008", "--text", "-hmm", "--dry-run"])?
+    assert r.target == "-123"
+    assert r.number("message") == 8
+    assert r.on("dry-run")
+    assert parse(["history", "--", "-987"])?.target == "-987"
+}
+
+test "a missing flag value cannot consume the safety switch" {
+    assert (try parse(["send", "me", "--text", "--dry-run"])).is_err()
+    assert (try parse(["send", "me", "--text", "-h"])).is_err()
+    assert (try parse(["me", "--dry-run", "--dry-run=false"])).is_err()
+    assert (try parse(["me", "--confirm=false"])).is_err()
+}
+
+test "durations" {
+    assert duration("1m2.5s10µs")? == 62500010000
+    assert duration(".5s")? == 500000000
+    assert (try duration("9223372036854775808ns")).is_err()
+}

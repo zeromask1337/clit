@@ -1,0 +1,668 @@
+namespace clit
+
+// All 9 `stats *` CLI commands, collector, backfill, and 2 MiB resumable media staging.
+
+priv fn valid_part_token(s: str) -> bool {
+    if s.len() < 26 || s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= 'A' && c <= 'Z') || (c >= '2' && c <= '7')) { return false }
+    }
+    true
+}
+
+priv fn ensure_media_dir(db_path: str, chat: i64, create: bool) -> str
+    needs { std.sys.Fs, Posix } fails { Problem } {
+    let root = "$db_path.media"
+    let cdir = "$root/$chat"
+    for p in [root.clone(), cdir.clone()] {
+        if create { posix_mkdir_all(p, 0o700u32)? }
+        let meta = std.sys.Fs.lstat(p) catch {
+            std.sys.IoError { kind: .NotFound, .. } => {
+                if !create { return cdir }
+                fail operational("archive media requires private directories (mode 0700)")
+            },
+            _ => fail operational("archive media requires private directories (mode 0700)")
+        }
+        if !(meta.kind is .Dir) || (meta.mode & 0o077u16) != 0u16 {
+            fail operational("archive media requires private directories (mode 0700)")
+        }
+    }
+    cdir
+}
+
+priv fn clean_discarded_parts(mut store: StatsStore, db_path: str)
+    needs { std.sys.Fs, std.os.Libc, Posix } fails { Problem } {
+    let parts = store.discarded_parts()?
+    for (chat, tok) in parts {
+        if !valid_part_token(tok) { fail operational("invalid archive staging token") }
+        let cdir = ensure_media_dir(db_path, chat, false)?
+        posix_unlink("$cdir/.$tok.part")?
+        store.delete_discarded_part(tok)?
+    }
+}
+
+priv fn daemon_call_json(dir: str, profile: str, wire_json: str, timeout_ns: i64) -> str
+    needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.ProcSys, std.sys.Poll, std.sys.Clock, std.sys.Net, std.sys.Stdio, Posix } fails { Problem } {
+    let fd = connect(dir, profile)?
+    defer std.sys.Net.close_quiet(move fd)
+    let tx = std.bytes.Bytes.new()
+    tx.push_str(wire_json)
+    if !wire_json.ends_with("\n") { tx.push_str("\n") }
+    let deadline = std.sys.Clock.now() + 2_000_000_000 + timeout_ns.to_u64()
+    let poll = std.sys.Poll.open() catch { _ => fail operational("cannot open daemon poller") }
+    defer close_poll(mut poll)
+    let token = std.sys.Token { raw: 1 }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), token, std.sys.Interest.of(.Writable)) catch { _ => fail operational("cannot poll daemon socket") }
+    let sent: u64 = 0
+    while sent < tx.len() {
+        ready(mut poll, deadline)?
+        let n = std.sys.Net.send_from(fd, tx, sent) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            _ => fail operational(LOST.clone())
+        }
+        if n == 0 { fail operational(LOST.clone()) }
+        sent += n
+    }
+    std.sys.Poll.modify_fd(mut poll, fd.borrow(), token, std.sys.Interest.of(.Readable)) catch { _ => fail operational(LOST.clone()) }
+    let buf = std.bytes.Bytes.new()
+    loop {
+        ready(mut poll, deadline)?
+        let old = buf.len()
+        let n = std.sys.Net.recv_upto(fd, mut buf, 65536) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            _ => fail operational(LOST.clone())
+        }
+        if n == 0 { fail operational(LOST.clone()) }
+        for i in old..buf.len() {
+            if buf.byte(i) == '\n' {
+                return buf.view_of()[0..i + 1].to_str() catch { _ => fail operational(LOST.clone()) }
+            }
+        }
+        if buf.len() > 64 * 1024 * 1024 { fail operational(LOST.clone()) }
+    }
+}
+
+priv fn parse_archive_page_json(c: std.json.Cursor) -> (Vec<ArchivePostRow>, Vec<i32>, i32, i32) {
+    let posts: Vec<ArchivePostRow> = []
+    let deleted: Vec<i32> = []
+    let oldest = (c.i64_or("Oldest", 0) catch { _ => 0 }).to_i32()
+    let newest = (c.i64_or("Newest", 0) catch { _ => 0 }).to_i32()
+    let p_opt: Option<std.json.Cursor> = try c.field("Posts")
+    if p_opt is .Some(pc) {
+        let cur = pc
+        loop {
+            let el = cur.next_elem() catch { _ => break }
+            let .Some(item) = el else { break }
+            let row = ArchivePostRow {
+                id: (item.i64_or("ID", 0) catch { _ => 0 }).to_i32(),
+                date: (item.i64_or("Date", 0) catch { _ => 0 }).to_i32(),
+                grouped_id: item.i64_or("GroupedID", 0) catch { _ => 0 },
+                views: match (try { item.field("Views")?.as_i64()? }) { .Ok(v) => .Some(v.to_i32()), .Err(_) => .None },
+                forwards: match (try { item.field("Forwards")?.as_i64()? }) { .Ok(v) => .Some(v.to_i32()), .Err(_) => .None },
+                reactions: match (try { item.field("Reactions")?.as_i64()? }) { .Ok(v) => .Some(v.to_i32()), .Err(_) => .None },
+                comments: match (try { item.field("Comments")?.as_i64()? }) { .Ok(v) => .Some(v.to_i32()), .Err(_) => .None },
+                reaction_counts_json: match (try { item.field("ReactionCounts")?.raw()? }) {
+                    .Ok(rb) => {
+                        let s = rb.to_str() catch { _ => "" }
+                        if s.is_empty() || s == "null" { .None } else { .Some(move s) }
+                    },
+                    .Err(_) => .None
+                },
+            }
+            let cnt_opt: Option<std.json.Cursor> = try item.field("Content")
+            if cnt_opt is .Some(cc) {
+                let raw_c = cc.raw() catch { _ => [] }
+                let raw_s = raw_c.to_str() catch { _ => "" }
+                if !raw_s.is_empty() && raw_s != "null" {
+                    row.has_content = true
+                    row.text = cc.str_or("Text", "") catch { _ => "" }
+                    row.edited_at = (cc.i64_or("EditedAt", 0) catch { _ => 0 }).to_i32()
+                    row.media_id = cc.i64_or("MediaID", 0) catch { _ => 0 }
+                    row.downloadable = cc.bool_or("Downloadable", false) catch { _ => false }
+                    row.links_json = match (try { cc.field("Links")?.raw()? }) {
+                        .Ok(lb) => {
+                            let ls = lb.to_str() catch { _ => "[]" }
+                            if ls.is_empty() || ls == "null" { "[]" } else { move ls }
+                        },
+                        .Err(_) => "[]"
+                    }
+                    let m_opt: Option<std.json.Cursor> = try cc.field("Media")
+                    if m_opt is .Some(mc) {
+                        let mb = mc.raw() catch { _ => [] }
+                        let ms = mb.to_str() catch { _ => "" }
+                        if !ms.is_empty() && ms != "null" {
+                            row.media_size = mc.i64_or("size", 0) catch { _ => 0 }
+                            row.media_json = .Some(move ms)
+                        }
+                    }
+                }
+            }
+            if row.id > 0i32 { posts.push(move row) }
+        }
+    }
+    let d_opt: Option<std.json.Cursor> = try c.field("Deleted")
+    if d_opt is .Some(dc) {
+        let cur = dc
+        loop {
+            let el = cur.next_elem() catch { _ => break }
+            let .Some(item) = el else { break }
+            let id = item.as_i64() catch { _ => continue }
+            if id > 0 { deleted.push(id.to_i32()) }
+        }
+    }
+    (move posts, move deleted, oldest, newest)
+}
+
+priv fn download_stats_transfer(
+    mut store: StatsStore,
+    db_path: str,
+    dir: str,
+    profile: str,
+    f: StatsTransfer,
+    timeout_ns: i64,
+) -> (i64, i64, i64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.sys.Poll, std.sys.Net, std.sys.Stdio, std.os.Libc, Posix }
+    fails { Problem } {
+    // Returns (bytes_saved, files_completed, retry_after)
+    let tok = if f.part_id.is_empty() { random_base32_token()? } else { f.part_id.clone() }
+    if !valid_part_token(tok) || ((f.received == 0) != f.part_id.is_empty()) || (f.received % ARCHIVE_PART_SIZE != 0) {
+        fail operational("invalid archive checkpoint")
+    }
+    let cdir = ensure_media_dir(db_path, f.chat, true)?
+    let rel = "${f.chat}/${f.post_id}-${f.media_id}-$tok"
+    let dest = "$db_path.media/$rel"
+
+    if f.size <= ARCHIVE_PART_SIZE {
+        let req = "{\"Op\":\"v3/stats media\",\"Target\":\"${f.chat}\",\"Message\":${f.post_id},\"Output\":${std.json.encode(dest)},\"Timeout\":$timeout_ns,\"Archive\":{\"MediaID\":${f.media_id}}}"
+        let raw = daemon_call_json(dir, profile, req, timeout_ns)?
+        let c = std.json.Cursor.new(raw)
+        let ok = c.bool_or("ok", false) catch { _ => false }
+        let retry_after = c.i64_or("retry_after_seconds", 0) catch { _ => 0 }
+        if !ok {
+            let err = c.str_or("error", "media download failed") catch { _ => "media download failed" }
+            let now_s = std.sys.Clock.wall().ns / 1_000_000_000
+            let next_retry = now_s + std.num.max(60, retry_after)
+            let _ = try store.finish_transfer(f, "", next_retry)
+            fail operational(move err)
+        }
+        let got_b = c.i64_or("bytes", 0) catch { _ => 0 }
+        let meta = std.sys.Fs.lstat(dest) catch { _ => fail operational("invalid archive download") }
+        if !(meta.kind is .File) || (meta.mode & 0o077u16) != 0u16 || meta.len.to_i64() != f.size || got_b != f.size {
+            let _ = try posix_unlink(dest)
+            fail operational("invalid archive download")
+        }
+        store.finish_transfer(f, rel, 0) catch {
+            p => { let _ = try posix_unlink(dest); fail p }
+        }
+        return (f.size, 1, 0)
+    }
+
+    // Large file (> 2 MiB): resumable 2 MiB staging with hard-link publish
+    let part_path = "$cdir/.$tok.part"
+    let open_flags = std.os.O_WRONLY | std.os.o_nofollow() | std.os.O_NONBLOCK |
+        (if f.part_id.is_empty() { std.os.O_CREAT | std.os.O_EXCL } else { 0i32 })
+    let pfd = posix_open_fd(part_path, open_flags, 0o600u32) catch {
+        std.os.Errno { code } => {
+            if !f.part_id.is_empty() && code == std.os.ENOENT {
+                store.checkpoint(f, "", 0)?
+                clean_discarded_parts(mut store, db_path)?
+                return (0, 0, 0)
+            }
+            fail operational("cannot open archive staging part")
+        }
+    }
+    let keep = false
+    defer {
+        std.sys.Fs.close_quiet(move pfd)
+        if !keep && f.part_id.is_empty() { let _ = try posix_unlink(part_path) }
+    }
+    std.os.flock(pfd, std.os.FlockMode.ExclusiveNonBlocking) catch {
+        std.os.Errno { code } => {
+            if code == std.os.EAGAIN { fail operational("tracking changed during collection") }
+            fail operational("cannot lock archive staging part")
+        }
+    }
+    store.check_transfer(f)?
+    let pstat = std.sys.Fs.lstat(part_path) catch { _ => fail operational("expected a private regular archive part") }
+    if !(pstat.kind is .File) || (pstat.mode & 0o077u16) != 0u16 {
+        fail operational("expected a private regular archive part")
+    }
+    if pstat.nlink != 1 {
+        // Crash recovery after hard-link before DB commit
+        let dstat_opt: Option<std.sys.Stat> = try std.sys.Fs.lstat(dest)
+        let recovered = if dstat_opt is .Some(ds) {
+            pstat.nlink == 2 && pstat.inode == ds.inode && pstat.dev == ds.dev && pstat.len.to_i64() == f.size
+        } else { false }
+        if recovered {
+            posix_unlink(dest)?
+        } else {
+            fail operational("unexpected archive staging link")
+        }
+    }
+    if pstat.len.to_i64() < f.received {
+        store.checkpoint(f, "", 0)?
+        clean_discarded_parts(mut store, db_path)?
+        return (0, 0, 0)
+    }
+    if pstat.len.to_i64() > f.received {
+        posix_ftruncate(pfd, f.received)?
+    }
+
+    let req = "{\"Op\":\"v3/stats part\",\"Target\":\"${f.chat}\",\"Message\":${f.post_id},\"Timeout\":$timeout_ns,\"Archive\":{\"MediaID\":${f.media_id},\"Size\":${f.size},\"Offset\":${f.received}}}"
+    let raw = daemon_call_json(dir, profile, req, timeout_ns)?
+    let c = std.json.Cursor.new(raw)
+    let ok = c.bool_or("ok", false) catch { _ => false }
+    let retry_after = c.i64_or("retry_after_seconds", 0) catch { _ => 0 }
+    if !ok {
+        let err = c.str_or("error", "media part download failed") catch { _ => "media part download failed" }
+        let now_s = std.sys.Clock.wall().ns / 1_000_000_000
+        let _ = try store.finish_transfer(f, "", now_s + std.num.max(60, retry_after))
+        fail operational(move err)
+    }
+    let part_b64 = c.str_or("archive_part", "") catch { _ => "" }
+    let part_bytes = std.enc.base64_decode_vec(std.bytes.of_str(part_b64).view_of(), std.enc.Base64.Standard) catch {
+        _ => fail operational("incomplete archive range")
+    }
+    let want = std.num.min(ARCHIVE_PART_SIZE, f.size - f.received)
+    if part_bytes.len().to_i64() != want { fail operational("incomplete archive range") }
+
+    let written = pfd.pwrite(part_bytes.view_of(), f.received.to_u64()) catch {
+        _ => fail operational("cannot write archive staging part")
+    }
+    if written.to_i64() != want { fail operational("cannot write archive staging part") }
+    let _ = std.os.Libc.fsync(pfd.borrow().raw_fd()) catch { _ => fail operational("cannot sync archive staging part") }
+
+    let next_off = f.received + want
+    if next_off == f.size {
+        posix_link(part_path, dest)?
+        store.finish_transfer(f, rel, 0) catch {
+            p => { let _ = try posix_unlink(dest); fail p }
+        }
+        keep = true
+        clean_discarded_parts(mut store, db_path)?
+        (next_off, 1, 0)
+    } else {
+        store.checkpoint(f, tok, next_off)?
+        keep = true
+        (next_off, 0, 0)
+    }
+}
+
+priv fn poll_one_channel(
+    mut store: StatsStore,
+    db_path: str,
+    dir: str,
+    profile: str,
+    action: str,
+    target_in: str,
+    t: StatsTracking,
+    timeout_ns: i64,
+) -> (str, i64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.sys.Poll, std.sys.Net, std.sys.Stdio, std.os.Libc, Posix }
+    fails { Problem } {
+    // 1. Inspect channel
+    let target = if t.chat != 0 { "${t.chat}" } else { target_in.clone() }
+    let insp_req = "{\"Op\":\"v3/channel inspect\",\"Target\":${std.json.encode(target)},\"Timeout\":$timeout_ns}"
+    let insp_raw = daemon_call_json(dir, profile, insp_req, timeout_ns)?
+    let ic = std.json.Cursor.new(insp_raw)
+    if !(ic.bool_or("ok", false) catch { _ => false }) {
+        fail operational(ic.str_or("error", "channel inspect failed") catch { _ => "channel inspect failed" })
+    }
+    let chat = ic.i64_or("chat", 0) catch { _ => 0 }
+    if chat == 0 || (t.chat != 0 && chat != t.chat) { fail operational("channel identity changed") }
+    let ch = ic.field("channel") catch { _ => fail operational("missing channel details") }
+    let kind = ch.str_or("kind", "") catch { _ => "" }
+    let can_stats = ch.bool_or("can_view_stats", false) catch { _ => false }
+    let subs: Option<i64> = match (try { ch.field("participants")?.as_i64()? }) { .Ok(v) => .Some(v), .Err(_) => .None }
+    if kind == "supergroup" && (!t.revision.is_empty() || !can_stats) {
+        fail operational("supergroup collection requires access to admin statistics")
+    }
+
+    let now_s = std.sys.Clock.wall().ns / 1_000_000_000
+    let daily_count: i64 = 0
+    let post_samples: i64 = 0
+    let newest = t.newest
+    let before = t.before
+
+    // 2. Fetch posts page if broadcast channel
+    let all_posts: Vec<ArchivePostRow> = []
+    let all_deleted: Vec<i32> = []
+    if kind == "channel" {
+        let want_content = t.archive != "stats"
+        let p_req = "{\"Op\":\"v3/stats posts\",\"Target\":\"$chat\",\"Limit\":100,\"Timeout\":$timeout_ns,\"Archive\":{\"Content\":$want_content}}"
+        let p_raw = daemon_call_json(dir, profile, p_req, timeout_ns)?
+        let pc = std.json.Cursor.new(p_raw)
+        if pc.bool_or("ok", false) catch { _ => false } {
+            let pg_opt: Option<std.json.Cursor> = try pc.field("archive_page")
+            if pg_opt is .Some(pg) {
+                let (posts, del, oldest, new_id) = parse_archive_page_json(pg)
+                if new_id > newest { newest = new_id }
+                if before == 0i32 && oldest > 0i32 { before = oldest }
+                if before <= 1i32 && oldest > 0i32 { before = -1i32 }
+                for p in move posts { all_posts.push(move p) }
+                for d in del { all_deleted.push(d) }
+            }
+        }
+    }
+
+    // 3. Fetch admin statistics if available
+    let metrics: Vec<PeriodPoint> = []
+    let daily: Vec<DailyPoint> = []
+    let pstats: Vec<PostStatRow> = []
+    let min_d: i64 = 0
+    let max_d: i64 = 0
+    let st_kind = kind.clone()
+    let has_report = false
+    if can_stats {
+        let s_req = "{\"Op\":\"v3/stats collect\",\"Target\":\"$chat\",\"Timeout\":$timeout_ns}"
+        let s_raw = daemon_call_json(dir, profile, s_req, timeout_ns)?
+        let sc = std.json.Cursor.new(s_raw)
+        if sc.bool_or("ok", false) catch { _ => false } {
+            let st_opt: Option<std.json.Cursor> = try sc.field("stats")
+            if st_opt is .Some(st) {
+                min_d = st.i64_or("min_date", 0) catch { _ => 0 }
+                max_d = st.i64_or("max_date", 0) catch { _ => 0 }
+                st_kind = st.str_or("kind", kind) catch { _ => kind.clone() }
+                let m_opt: Option<std.json.Cursor> = try st.field("metrics")
+                if m_opt is .Some(mc) {
+                    let cur = mc
+                    loop {
+                        let nf = cur.next_field() catch { _ => break }
+                        let .Some(fld) = nf else { break }
+                        let cv = fld.value.f64_or("current", 0.0) catch { _ => 0.0 }
+                        let pv = fld.value.f64_or("previous", 0.0) catch { _ => 0.0 }
+                        let k = fld.key_raw.to_str() catch { _ => "" }
+                        metrics.push(PeriodPoint { metric: move k, current: cv, has_prev: true, previous: pv })
+                    }
+                }
+                let d_opt: Option<std.json.Cursor> = try st.field("daily")
+                if d_opt is .Some(dc) {
+                    let cur = dc
+                    loop {
+                        let el = cur.next_elem() catch { _ => break }
+                        let .Some(it) = el else { break }
+                        daily.push(DailyPoint {
+                            graph: it.str_or("graph", "") catch { _ => "" },
+                            series: it.str_or("series", "") catch { _ => "" },
+                            day: it.str_or("day", "") catch { _ => "" },
+                            value: it.f64_or("value", 0.0) catch { _ => 0.0 },
+                        })
+                    }
+                }
+                let ps_opt: Option<std.json.Cursor> = try st.field("posts")
+                if ps_opt is .Some(psc) {
+                    let cur = psc
+                    loop {
+                        let el = cur.next_elem() catch { _ => break }
+                        let .Some(it) = el else { break }
+                        pstats.push(PostStatRow {
+                            kind: it.str_or("kind", "message") catch { _ => "message" },
+                            post_id: (it.i64_or("id", 0) catch { _ => 0 }).to_i32(),
+                            views: (it.i64_or("views", 0) catch { _ => 0 }).to_i32(),
+                            forwards: (it.i64_or("forwards", 0) catch { _ => 0 }).to_i32(),
+                            reactions: (it.i64_or("reactions", 0) catch { _ => 0 }).to_i32(),
+                        })
+                    }
+                }
+                if !metrics.is_empty() && min_d > 0 && max_d >= min_d { has_report = true }
+            }
+        }
+    }
+    daily_count = daily.len().to_i64()
+    post_samples = pstats.len().to_i64() + all_posts.len().to_i64()
+
+    // 4. Commit snapshot atomically
+    let _ = store.db.exec("BEGIN;") catch { _ => fail operational("cannot begin snapshot commit") }
+    let commit_res: Result<(), Problem> = try {
+        if !t.revision.is_empty() {
+            let n = store.db.exec_params(
+                "UPDATE tracked_channels SET newest_id=max(newest_id,?), before_id=CASE WHEN before_id=0 THEN ? ELSE min(before_id,?) END WHERE chat_id=? AND revision=? AND archive=?;",
+                [
+                    bsqlite.OwnedVal.Int(newest.to_i64()),
+                    bsqlite.OwnedVal.Int(before.to_i64()),
+                    bsqlite.OwnedVal.Int(before.to_i64()),
+                    bsqlite.OwnedVal.Int(chat),
+                    bsqlite.OwnedVal.text(t.revision),
+                    bsqlite.OwnedVal.text(t.archive),
+                ]
+            ) catch { _ => fail operational("cannot update tracking progress") }
+            if n == 0 { fail operational("tracking changed during collection") }
+        }
+        let sub_val = match subs { .Some(v) => bsqlite.OwnedVal.Int(v), .None => bsqlite.OwnedVal.Null }
+        let _ = store.db.exec_params(
+            "INSERT INTO channel_samples(chat_id,saved_at,subscribers,can_view_stats) VALUES(?,?,?,?) ON CONFLICT(chat_id,saved_at) DO UPDATE SET subscribers=excluded.subscribers, can_view_stats=excluded.can_view_stats;",
+            [bsqlite.OwnedVal.Int(chat), bsqlite.OwnedVal.Int(now_s), move sub_val, bsqlite.OwnedVal.Int(if can_stats { 1 } else { 0 })]
+        ) catch { _ => fail operational("cannot save channel sample") }
+        if has_report {
+            store.save_report_in_tx(chat, st_kind, min_d, max_d, metrics, daily, pstats, now_s)?
+        }
+        if !all_posts.is_empty() || !all_deleted.is_empty() {
+            store.save_posts_in_tx(chat, t.archive, all_posts, all_deleted, now_s)?
+        }
+        let _ = store.db.exec("COMMIT;") catch { _ => fail operational("cannot commit snapshot") }
+    }
+    if commit_res is .Err(p) {
+        let _: Option<bsqlite.Outcome> = try store.db.exec("ROLLBACK;")
+        fail p
+    }
+    if t.archive == "full" {
+        clean_discarded_parts(mut store, db_path)?
+    }
+
+    let ev = "{\"ok\":true,\"chat\":$chat,\"action\":${std.json.encode(action)},\"ms\":0,\"db\":${std.json.encode(db_path)},\"source\":\"telegram\""
+    if !t.revision.is_empty() { ev.push(",\"archive\":${std.json.encode(t.archive)}") }
+    ev.push(",\"daily_points\":$daily_count")
+    if post_samples > 0 { ev.push(",\"post_samples\":$post_samples") }
+    ev.push("}\n")
+    (move ev, chat)
+}
+
+priv fn run_stats_command(r: Request, dir: str, profile: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random,
+            std.sys.Process, std.sys.ProcSys, std.sys.Poll, std.sys.Net, std.os.Libc, Posix, http.Client }
+    fails { Problem } {
+    let _ = stats_preview(r)?
+    let db_path = if r.flags.contains("db") { absolute(r.value("db"))? } else { "$dir/stats.sqlite" }
+    let timeout_ns: i64 = if r.flags.contains("timeout") { r.number("timeout") }
+        else if r.name is "stats collect" | "stats serve" | "stats backfill" { 120_000_000_000 }
+        else { 10_000_000_000 }
+
+    match r.name {
+        "stats list" => {
+            let meta_opt: Option<std.sys.Stat> = try std.sys.Fs.lstat(db_path)
+            if meta_opt.is_none() {
+                output("{\"ok\":true,\"db\":${std.json.encode(db_path)},\"channels\":[]}\n")?
+                return 0
+            }
+            let s = StatsStore.open(db_path, true)?
+            defer StatsStore.close(move s)
+            let list = s.list()?
+            let out = "{\"ok\":true,\"db\":${std.json.encode(db_path)},\"channels\":["
+            for i in 0..list.len() {
+                if i > 0 { out.push(",") }
+                let t = list[i]
+                out.push("{\"chat\":${t.chat}")
+                if !t.username.is_empty() { out.push(",\"username\":${std.json.encode(t.username)}") }
+                out.push(",\"archive\":${std.json.encode(t.archive)}}")
+            }
+            out.push("]}\n")
+            output(out)?
+            0
+        },
+        "stats status" => {
+            let s = StatsStore.open(db_path, true)?
+            defer StatsStore.close(move s)
+            let cov = s.coverage_json()?
+            let prog = s.progress_json()?
+            output("{\"ok\":true,\"db\":${std.json.encode(db_path)},\"coverage\":$cov,\"progress\":$prog}\n")?
+            0
+        },
+        "stats track" => {
+            let _ = load_account(dir, profile)?
+            let mode = r.flags.get("archive") ?? "stats"
+            let insp = daemon_call_json(dir, profile, "{\"Op\":\"v3/channel inspect\",\"Target\":${std.json.encode(r.target)},\"Timeout\":$timeout_ns}", timeout_ns)?
+            let ic = std.json.Cursor.new(insp)
+            if !(ic.bool_or("ok", false) catch { _ => false }) {
+                fail operational(ic.str_or("error", "channel inspect failed") catch { _ => "channel inspect failed" })
+            }
+            let chat = ic.i64_or("chat", 0) catch { _ => 0 }
+            let ch = ic.field("channel") catch { _ => fail operational("tracking requires a broadcast channel") }
+            if (ch.str_or("kind", "") catch { _ => "" }) != "channel" {
+                fail operational("tracking requires a broadcast channel")
+            }
+            let uname = if !r.target.starts_with("-") { r.target.clone() } else { ch.str_or("username", "") catch { _ => "" } }
+            let s = StatsStore.open(db_path, false)?
+            defer StatsStore.close(move s)
+            let t = s.track(chat, uname, mode)?
+            let out = "{\"ok\":true,\"action\":\"stats track\",\"db\":${std.json.encode(db_path)},\"chat\":${t.chat}"
+            if !t.username.is_empty() { out.push(",\"username\":${std.json.encode(t.username)}") }
+            out.push(",\"archive\":${std.json.encode(t.archive)}}\n")
+            output(out)?
+            0
+        },
+        "stats update" => {
+            let meta_opt: Option<std.sys.Stat> = try std.sys.Fs.lstat(db_path)
+            if meta_opt.is_none() { fail operational("channel is not tracked") }
+            let s = StatsStore.open(db_path, false)?
+            defer StatsStore.close(move s)
+            let t = s.update(r.target, r.value("archive"))?
+            clean_discarded_parts(mut s, db_path)?
+            let out = "{\"ok\":true,\"action\":\"stats update\",\"db\":${std.json.encode(db_path)},\"chat\":${t.chat}"
+            if !t.username.is_empty() { out.push(",\"username\":${std.json.encode(t.username)}") }
+            out.push(",\"archive\":${std.json.encode(t.archive)}}\n")
+            output(out)?
+            0
+        },
+        "stats untrack" => {
+            let meta_opt: Option<std.sys.Stat> = try std.sys.Fs.lstat(db_path)
+            if meta_opt.is_none() { fail operational("channel is not tracked") }
+            let s = StatsStore.open(db_path, false)?
+            defer StatsStore.close(move s)
+            let t = s.untrack(r.target)?
+            clean_discarded_parts(mut s, db_path)?
+            let out = "{\"ok\":true,\"action\":\"stats untrack\",\"db\":${std.json.encode(db_path)},\"chat\":${t.chat}"
+            if !t.username.is_empty() { out.push(",\"username\":${std.json.encode(t.username)}") }
+            out.push(",\"archive\":${std.json.encode(t.archive)}}\n")
+            output(out)?
+            0
+        },
+        "stats import-tgstat" => {
+            let now_s = std.sys.Clock.wall().ns / 1_000_000_000
+            let (chat, pts) = if r.flags.contains("file") {
+                let id = decimal(r.target)
+                (id, read_tgstat_file(r.value("file"))?)
+            } else {
+                let token = env("TGSTAT_TOKEN")?
+                let metric = r.flags.get("metric") ?? "both"
+                fetch_tgstat(r.target, r.value("start-date"), r.value("end-date"), metric, token)?
+            }
+            let count = pts.len()
+            let s = StatsStore.open(db_path, false)?
+            defer StatsStore.close(move s)
+            s.save_tgstat(chat, pts, now_s)?
+            output("{\"ok\":true,\"chat\":$chat,\"action\":\"stats import-tgstat\",\"ms\":0,\"db\":${std.json.encode(db_path)},\"source\":\"tgstat\",\"daily_points\":$count}\n")?
+            0
+        },
+        "stats collect" => {
+            let _ = load_account(dir, profile)?
+            let s = StatsStore.open(db_path, false)?
+            defer StatsStore.close(move s)
+            clean_discarded_parts(mut s, db_path)?
+            let t_opt: Option<StatsTracking> = try s.lookup(r.target)
+            let t = t_opt ?? StatsTracking {}
+            let (ev, chat) = poll_one_channel(mut s, db_path, dir, profile, "stats collect", r.target, t, timeout_ns)?
+            if t.archive == "full" && !t.revision.is_empty() {
+                loop {
+                    let now_s = std.sys.Clock.wall().ns / 1_000_000_000
+                    let .Some(tr) = s.next_transfer(chat, now_s)? else { break }
+                    let _ = download_stats_transfer(mut s, db_path, dir, profile, tr, timeout_ns)?
+                }
+            }
+            output(ev)?
+            0
+        },
+        "stats serve" | "stats backfill" => {
+            let _ = load_account(dir, profile)?
+            let interval_ns: i64 = if r.flags.contains("interval") { r.number("interval") }
+                else if r.name == "stats serve" && !r.target.is_empty() { 86_400_000_000_000 }
+                else { 3_600_000_000_000 }
+            let lock_path = "$db_path.lock"
+            let lfd = posix_open_fd(lock_path, std.os.O_CREAT | std.os.O_RDWR | std.os.o_nofollow(), 0o600u32) catch {
+                _ => fail operational("cannot open archive lock")
+            }
+            defer std.sys.Fs.close_quiet(move lfd)
+            std.os.flock(lfd, std.os.FlockMode.ExclusiveNonBlocking) catch {
+                std.os.Errno { code } => {
+                    if code == std.os.EAGAIN { fail operational("a collector is already serving this archive") }
+                    fail operational("cannot lock archive")
+                }
+            }
+            let s = StatsStore.open(db_path, false)?
+            defer StatsStore.close(move s)
+            clean_discarded_parts(mut s, db_path)?
+
+            let only_chat: i64 = 0
+            if !r.target.is_empty() {
+                let t = s.lookup(r.target)?
+                only_chat = t.chat
+            }
+            loop {
+                let list: Vec<StatsTracking> = if only_chat == 0 { s.list()? } else { [s.lookup("$only_chat")?] }
+                for t in list {
+                    let act = if r.name == "stats backfill" { "stats collect" } else { r.name.clone() }
+                    let (ev, _) = poll_one_channel(mut s, db_path, dir, profile, act, "${t.chat}", t, timeout_ns)?
+                    output(ev)?
+                }
+                let now_s = std.sys.Clock.wall().ns / 1_000_000_000
+                let tr_opt = s.next_transfer(only_chat, now_s)?
+                if tr_opt is .Some(tr) {
+                    let (bytes, files, _) = download_stats_transfer(mut s, db_path, dir, profile, tr, timeout_ns)?
+                    output("{\"ok\":true,\"chat\":${tr.chat},\"action\":\"stats media\",\"message_id\":${tr.post_id},\"bytes\":$bytes,\"ms\":0,\"db\":${std.json.encode(db_path)},\"source\":\"telegram\",\"archive\":\"full\",\"files\":$files,\"file_size\":${tr.size},\"daily_points\":0}\n")?
+                    continue
+                }
+                if r.name == "stats backfill" {
+                    let t = s.lookup("$only_chat")?
+                    if t.before == -1i32 && !s.has_pending(only_chat)? {
+                        output("{\"ok\":true,\"chat\":$only_chat,\"action\":\"stats backfill\",\"event\":\"complete\",\"ms\":0,\"db\":${std.json.encode(db_path)},\"source\":\"telegram\",\"archive\":${std.json.encode(t.archive)},\"daily_points\":0}\n")?
+                        return 0
+                    }
+                    // Walk one older history page
+                    let want_content = t.archive != "stats"
+                    let h_req = "{\"Op\":\"v3/stats posts\",\"Target\":\"$only_chat\",\"Before\":${t.before},\"Limit\":100,\"Timeout\":$timeout_ns,\"Archive\":{\"Content\":$want_content}}"
+                    let h_raw = daemon_call_json(dir, profile, h_req, timeout_ns)?
+                    let hc = std.json.Cursor.new(h_raw)
+                    if !(hc.bool_or("ok", false) catch { _ => false }) {
+                        fail operational(hc.str_or("error", "history backfill failed") catch { _ => "history backfill failed" })
+                    }
+                    let pg = hc.field("archive_page") catch { _ => fail operational("missing archive page") }
+                    let (posts, del, oldest, new_id) = parse_archive_page_json(pg)
+                    let next_before: i32 = if oldest <= 1i32 { -1i32 } else { oldest }
+                    let next_newest: i32 = if new_id > t.newest { new_id } else { t.newest }
+                    let saved_at = std.sys.Clock.wall().ns / 1_000_000_000
+                    let _ = s.db.exec("BEGIN;") catch { _ => fail operational("cannot begin history commit") }
+                    let _ = s.db.exec_params(
+                        "UPDATE tracked_channels SET newest_id=?, before_id=? WHERE chat_id=? AND revision=? AND archive=? AND newest_id=? AND before_id=?;",
+                        [
+                            bsqlite.OwnedVal.Int(next_newest.to_i64()), bsqlite.OwnedVal.Int(next_before.to_i64()),
+                            bsqlite.OwnedVal.Int(only_chat), bsqlite.OwnedVal.text(t.revision), bsqlite.OwnedVal.text(t.archive),
+                            bsqlite.OwnedVal.Int(t.newest.to_i64()), bsqlite.OwnedVal.Int(t.before.to_i64()),
+                        ]
+                    ) catch { _ => { let _: Option<bsqlite.Outcome> = try s.db.exec("ROLLBACK;"); fail operational("cannot update history cursor") } }
+                    s.save_posts_in_tx(only_chat, t.archive, posts, del, saved_at) catch {
+                        p => { let _: Option<bsqlite.Outcome> = try s.db.exec("ROLLBACK;"); fail p }
+                    }
+                    let _ = s.db.exec("COMMIT;") catch { _ => fail operational("cannot commit history page") }
+                    output("{\"ok\":true,\"chat\":$only_chat,\"action\":\"stats backfill\",\"event\":\"page\",\"before_id\":$next_before,\"ms\":0,\"db\":${std.json.encode(db_path)},\"source\":\"telegram\",\"archive\":${std.json.encode(t.archive)},\"daily_points\":0}\n")?
+                    continue
+                }
+                // Sleep until next interval (bounded check every 5s via poll)
+                let sleep_ms = std.num.clamp(interval_ns / 1_000_000, 250, 5000).to_i32()
+                let pb = std.os.poll_batch(-1i32, 0i16)
+                let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(0), sleep_ms) catch { _ => 0i32 }
+            }
+            0
+        },
+        _ => fail usage("unknown stats command")
+    }
+}

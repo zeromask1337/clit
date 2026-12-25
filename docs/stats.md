@@ -1,6 +1,6 @@
 # Archive channel statistics in SQLite
 
-Build with `go build -o bin/clit .` and use the resulting binary. Stop a previous version of the daemon with `clit daemon stop` before using the new collector. Use the same `--profile NAME` and optional `--db PATH` for related commands.
+Build with `blood build -o bin/clit` and use the resulting binary. Stop a previous version of the daemon with `clit daemon stop` before using the new collector. Use the same `--profile NAME` and optional `--db PATH` for related commands.
 
 ## Choose channels
 

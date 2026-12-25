@@ -1,0 +1,133 @@
+namespace clit
+
+// Media validation:
+// - Strict Ogg/Opus voice validator (port of internal/mt/media_voice.go)
+// - JPEG/PNG photo validator using Blood's pure `image` package
+
+@overflow(wrap)
+priv fn ogg_crc32(page: [u8]) -> u32 {
+    let crc: u32 = 0u32
+    for idx in 0..page.len {
+        let b = if idx >= 22 && idx < 26 { 0u8 } else { page[idx] }
+        crc = crc ^ (b.to_u32() << 24u32)
+        for _ in 0..8 {
+            if (crc & 0x80000000u32) != 0u32 {
+                crc = (crc << 1u32) ^ 0x04c11db7u32
+            } else {
+                crc = crc << 1u32
+            }
+        }
+    }
+    crc
+}
+
+priv fn u32_le(b: [u8], off: u64) -> u32 {
+    b[off].to_u32() | (b[off + 1].to_u32() << 8u32) | (b[off + 2].to_u32() << 16u32) | (b[off + 3].to_u32() << 24u32)
+}
+
+priv fn u64_le(b: [u8], off: u64) -> u64 {
+    u32_le(b, off).to_u64() | (u32_le(b, off + 4).to_u64() << 32)
+}
+
+priv fn starts_with_ascii(b: [u8], prefix: str) -> bool {
+    if b.len < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if b[i] != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn validate_ogg_opus(data: [u8]) -> i32 fails { Problem } {
+    let bad = "voice notes require a valid Ogg Opus file"
+    let pos: u64 = 0
+    let seq: u32 = 0u32
+    let serial: u32 = 0u32
+    let pre_skip: u64 = 0
+    let packets: u64 = 0
+    let continued = false
+    let saw_tags = false
+    let last_granule: u64 = 0
+    let saw_eos = false
+
+    while pos < data.len {
+        if saw_eos || pos + 27 > data.len { fail usage(bad) }
+        if !starts_with_ascii(data[pos..pos + 5], "OggS\0") { fail usage(bad) }
+        let flags = data[pos + 5]
+        if (flags & 0xf8u8) != 0u8 { fail usage(bad) }
+        let is_cont = (flags & 1u8) != 0u8
+        let is_bos = (flags & 2u8) != 0u8
+        let is_eos = (flags & 4u8) != 0u8
+        if is_cont != continued { fail usage(bad) }
+        let granule = u64_le(data, pos + 6)
+        let page_serial = u32_le(data, pos + 14)
+        let page_seq = u32_le(data, pos + 18)
+        let page_crc = u32_le(data, pos + 22)
+        let nseg = data[pos + 26].to_u64()
+        if pos + 27 + nseg > data.len { fail usage(bad) }
+        let body_len: u64 = 0
+        for i in 0..nseg { body_len += data[pos + 27 + i].to_u64() }
+        let page_end = pos + 27 + nseg + body_len
+        if page_end > data.len { fail usage(bad) }
+        if ogg_crc32(data[pos..page_end]) != page_crc { fail usage(bad) }
+        if page_seq != seq { fail usage(bad) }
+
+        let body = data[pos + 27 + nseg..page_end]
+        if seq == 0u32 {
+            if !is_bos || nseg != 1 || body.len < 19 { fail usage(bad) }
+            if !starts_with_ascii(body, "OpusHead\x01") { fail usage(bad) }
+            let ch = body[9]
+            if ch != 1u8 && ch != 2u8 { fail usage(bad) }
+            if body[18] != 0u8 { fail usage(bad) }
+            pre_skip = body[10].to_u64() | (body[11].to_u64() << 8)
+            serial = page_serial
+        } else {
+            if is_bos || page_serial != serial { fail usage(bad) }
+            if seq == 1u32 {
+                if !starts_with_ascii(body, "OpusTags") { fail usage(bad) }
+                saw_tags = true
+            }
+        }
+        for i in 0..nseg {
+            if data[pos + 27 + i] < 255u8 { packets += 1 }
+        }
+        continued = nseg > 0 && data[pos + 27 + nseg - 1] == 255u8
+        if granule != 0xffffffffffffffffu64 { last_granule = granule }
+        if is_eos { saw_eos = true }
+        seq += 1u32
+        pos = page_end
+    }
+    if !saw_eos || !saw_tags || continued || packets < 3 || last_granule <= pre_skip {
+        fail usage(bad)
+    }
+    let samples = last_granule - pre_skip
+    let max_samples: u64 = 24 * 60 * 60 * 48000
+    if samples > max_samples { fail usage(bad) }
+    ((samples + 47999) / 48000).to_i32()
+}
+
+priv fn validate_photo(data: [u8]) -> str fails { Problem } {
+    let bad = "photos must be valid JPEG or PNG images up to 10 MiB"
+    if data.len < 8 || data.len > 10 * 1024 * 1024 { fail usage(bad) }
+    let fmt = if data[0] == 0xffu8 && data[1] == 0xd8u8 && data[2] == 0xffu8 {
+        "jpeg"
+    } else if data[0] == 0x89u8 && data[1] == 0x50u8 && data[2] == 0x4eu8 && data[3] == 0x47u8 &&
+              data[4] == 0x0du8 && data[5] == 0x0au8 && data[6] == 0x1au8 && data[7] == 0x0au8 {
+        "png"
+    } else {
+        fail usage(bad)
+    }
+    let img = image.decode(data, image.Caps.default()) catch { _ => fail usage(bad) }
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let lo = std.num.min(w, h)
+    let hi = std.num.max(w, h)
+    if lo == 0 || w + h > 10000 || hi > 20 * lo {
+        fail usage("photo dimensions exceed Telegram limits")
+    }
+    fmt
+}
+
+test "Ogg Opus CRC and photo validation" {
+    assert (try validate_ogg_opus([0u8, 1u8, 2u8])).is_err()
+    assert (try validate_photo([0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8])).is_err()
+}
