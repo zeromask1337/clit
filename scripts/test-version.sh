@@ -3,7 +3,13 @@ set -eu
 cd "$(dirname "$0")/.."
 plan=$PWD/scripts/next-version.sh
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+orig="$work/version.blood.orig"
+cp src/version.blood "$orig"
+cleanup() {
+    cp "$orig" src/version.blood
+    rm -rf "$work"
+}
+trap cleanup EXIT
 (
     cd "$work"
     git init -q
@@ -15,8 +21,12 @@ trap 'rm -rf "$work"' EXIT
     [ "$("$plan" major)" = 2.0.0 ]
     if "$plan" invalid 2>/dev/null; then exit 1; fi
 )
-[ "$(go run -mod=readonly . --version)" = dev ]
-go build -mod=readonly -ldflags="-X clit/internal/cli.version=1.11.0" -o "$work/clit" .
-[ "$("$work/clit" --version)" = 1.11.0 ]
-"$work/clit" commands | grep -q '"version":"1.11.0"'
+blood build --dev -o "$work/clit"
+[ "$("$work/clit" --version)" = dev ]
+"$work/clit" commands | grep -q '"version":"dev"'
+
+printf 'namespace clit\n\npriv const VERSION: str = "1.11.0"\n' > src/version.blood
+blood build --dev -o "$work/clit-rel"
+[ "$("$work/clit-rel" --version)" = 1.11.0 ]
+"$work/clit-rel" commands | grep -q '"version":"1.11.0"'
 echo 'Version tests passed'

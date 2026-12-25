@@ -1,0 +1,134 @@
+namespace clit
+
+// Live event bus for incoming messages, edits, deletions, reactions, gaps,
+// and secret chat requests (supports concurrent `wait`, `watch`, and `secret requests`).
+
+pub struct WireEvent {
+    kind: str = "" // "message", "edit", "delete", "reactions"
+    chat: i64 = 0
+    id: i32 = 0i32
+    from: i64 = 0
+    topic: i32 = 0i32
+    reply_to: i32 = 0i32
+    date: i32 = 0i32
+    text: str = ""
+    edited: bool = false
+    out: bool = false
+    service: bool = false
+    json_msg: str = "" // pre-formatted JSON Message object
+}
+
+pub struct SecretReq {
+    id: i32 = 0i32
+    from: i64 = 0
+    date: i32 = 0i32
+}
+
+priv struct SubQueue {
+    id: u64
+    chat: i64
+    sender: i64
+    changes: bool
+    items: Vec<WireEvent> = []
+    gapped: bool = false
+}
+
+pub struct EventBus {
+    next_id: u64 = 1
+    subs: Vec<SubQueue> = []
+    secret_requests: Vec<SecretReq> = []
+}
+
+pub fn EventBus.new() -> EventBus { EventBus {} }
+
+pub fn EventBus.subscribe(mut bus: EventBus, chat: i64, sender: i64, changes: bool) -> u64 {
+    let id = bus.next_id
+    bus.next_id += 1
+    bus.subs.push(SubQueue { id, chat, sender, changes })
+    id
+}
+
+pub fn EventBus.unsubscribe(mut bus: EventBus, id: u64) {
+    let kept: Vec<SubQueue> = []
+    for s in move std.mem.take(mut bus.subs) {
+        if s.id != id { kept.push(move s) }
+    }
+    bus.subs = move kept
+}
+
+pub fn EventBus.publish(mut bus: EventBus, ev: WireEvent) {
+    if ev.chat == 0 || ev.id <= 0i32 { return }
+    let is_change = ev.kind is "delete" | "reactions"
+    if !is_change && (ev.out || ev.from == 0) { return }
+    for s in mut bus.subs {
+        if is_change && !s.changes { continue }
+        if s.chat != ev.chat { continue }
+        if s.sender != 0 && ev.from != s.sender { continue }
+        if s.items.len() >= 64 {
+            s.gapped = true
+        } else {
+            s.items.push(ev.clone())
+        }
+    }
+}
+
+pub fn EventBus.gap(mut bus: EventBus, chat: i64) {
+    if chat == 0 {
+        bus.secret_requests = []
+    }
+    for s in mut bus.subs {
+        if chat == 0 || s.chat == chat {
+            s.gapped = true
+        }
+    }
+}
+
+pub fn EventBus.drain(mut bus: EventBus, sub_id: u64) -> (Vec<WireEvent>, bool) {
+    for s in mut bus.subs {
+        if s.id == sub_id {
+            let items = std.mem.take(mut s.items)
+            let gapped = s.gapped
+            s.gapped = false
+            return (move items, gapped)
+        }
+    }
+    ([], false)
+}
+
+pub fn EventBus.observe_secret_request(mut bus: EventBus, req: SecretReq) {
+    if req.id == 0i32 { return }
+    let kept: Vec<SecretReq> = []
+    if req.from > 0 { kept.push(req.clone()) }
+    for old in move std.mem.take(mut bus.secret_requests) {
+        if old.id != req.id && kept.len() < 100 {
+            kept.push(move old)
+        }
+    }
+    bus.secret_requests = move kept
+}
+
+pub fn EventBus.recent_secret_requests(bus: EventBus, limit: u64) -> Vec<SecretReq> {
+    let n = std.num.min(limit, bus.secret_requests.len())
+    let out: Vec<SecretReq> = Vec.with_capacity(n)
+    for i in 0..n { out.push(bus.secret_requests[i].clone()) }
+    out
+}
+
+test "EventBus filters subscribers, detects overflow gap, and tracks secret requests" {
+    let bus = EventBus.new()
+    let sub1 = bus.subscribe(-100123, 0, false)
+    let sub2 = bus.subscribe(-100123, 0, true)
+    bus.publish(WireEvent { kind: "message", chat: -100123, id: 1i32, from: 42, text: "hi" })
+    bus.publish(WireEvent { kind: "delete", chat: -100123, id: 1i32 })
+    let (ev1, g1) = bus.drain(sub1)
+    let (ev2, g2) = bus.drain(sub2)
+    assert !g1 && ev1.len() == 1
+    assert !g2 && ev2.len() == 2
+
+    bus.observe_secret_request(SecretReq { id: 7i32, from: 99, date: 1000i32 })
+    assert bus.recent_secret_requests(10).len() == 1
+    bus.observe_secret_request(SecretReq { id: 7i32, from: 0, date: 0i32 })
+    assert bus.recent_secret_requests(10).is_empty()
+    bus.unsubscribe(sub1)
+    bus.unsubscribe(sub2)
+}

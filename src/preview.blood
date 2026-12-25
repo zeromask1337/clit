@@ -1,0 +1,108 @@
+namespace clit
+
+// Render from an allowlist of routing fields. Never include a message body,
+// private link, payload, cursor, local path, poll answer or account edit.
+priv fn append_value(mut out: str, r: Request, key: str, label: str) {
+    if r.flags.contains(key) { out.push(" $label${r.value(key)}") }
+}
+
+priv fn preview(r: Request, profile: str) -> str {
+    let name = r.name.clone()
+    if name == "invite check" { return "check" }
+    if name == "invite join" { return "invite join" }
+    if name == "test startgroup" {
+        let start = if r.value("payload").is_empty() { "" } else { " + start" }
+        return "add ${r.target} to ${r.value("group")} + verify$start"
+    }
+    let out = if name is "test start" | "test press" { operation(name) } else { name.clone() }
+    if !r.target.is_empty() { out.push(" ${r.target}") }
+    if name == "logout" { return "$out and remove the saved login for this profile $profile" }
+    if name == "account update" {
+        let fields: Vec<str> = []
+        if r.flags.contains("account-first-name") { fields.push("first name") }
+        if r.flags.contains("account-last-name") { fields.push("last name") }
+        if r.on("account-clear-last-name") { fields.push("clear last name") }
+        if r.flags.contains("about") { fields.push("bio") }
+        if r.on("account-clear-about") { fields.push("clear bio") }
+        return "$out ${std.text.join(fields, ", ")}"
+    }
+    if name == "account username" { return if r.on("remove") { "$out (release)" } else { "$out (set)" } }
+    if name.starts_with("privacy ") {
+        append_value(mut out, r, "privacy-key", "")
+        if name == "privacy set" { out.push(" to ${r.value("privacy-rule")} (replace all rules and exceptions)") }
+        return out
+    }
+    if name.starts_with("channel ") || name == "supergroup create" {
+        if r.on("remove") { return "$out remove" }
+        if name == "channel username" { return "$out set public username" }
+        if r.flags.contains("channel-about") && name != "channel about" { return "$out with description" }
+        append_value(mut out, r, "channel-signatures", "")
+        return out
+    }
+    if name.starts_with("invite ") || (name.starts_with("group ") && !(name is "group create" | "group add")) {
+        append_value(mut out, r, "user", "user ")
+        append_value(mut out, r, "group-filter", "filter ")
+        append_value(mut out, r, "rights", if name == "group restrict" { "deny " } else { "rights " })
+        append_value(mut out, r, "until", "until ")
+        if !r.flags.contains("until") && (name is "group ban" | "group restrict") { out.push(" indefinitely") }
+        if r.flags.contains("title") { out.push(" with title") }
+        append_value(mut out, r, "invite-limit", "max uses ")
+        append_value(mut out, r, "invite-approval", "approval ")
+        if r.on("invite-revoked") { out.push(" revoked") }
+        if r.flags.contains("invite-link") { out.push(" for private link") }
+        return out
+    }
+    if name.starts_with("folder ") {
+        append_value(mut out, r, "folder", "")
+        if name == "folder update" && r.flags.contains("title") { out.push(" rename") }
+        append_value(mut out, r, "folder-types", "types ")
+        append_value(mut out, r, "folder-skip", "skip ")
+        for key in ["include", "exclude", "remove"] {
+            let raw = r.value("folder-$key")
+            if raw.is_empty() { continue }
+            let label = if key == "remove" { "clear rules for" } else { key.clone() }
+            out.push(" $label ${raw.split(",").len()}")
+        }
+        return out
+    }
+    if name == "story delete" { return "$out on my profile, story ${r.value("story-id")}" }
+    append_value(mut out, r, "story-id", "--story-id ")
+    append_value(mut out, r, "call-id", "--call-id ")
+    append_value(mut out, r, "stars-direction", "")
+    if r.on("call-missed") { out.push(" missed") }
+    append_value(mut out, r, "group", "in ")
+    if r.flags.contains("file") { out.push(" with file") }
+    append_value(mut out, r, "message", "message ")
+    append_value(mut out, r, "reply-to", "reply to ")
+    append_value(mut out, r, "to", "to ")
+    append_value(mut out, r, "user", "with ")
+    append_value(mut out, r, "topic", "topic ")
+    append_value(mut out, r, "from", "from ")
+    append_value(mut out, r, "before", "before ")
+    append_value(mut out, r, "after", "after ")
+    if r.on("unread") { out.push(" unread") }
+    if r.on("archived") { out.push(" archived") }
+    if r.on("revoke") { out.push(" for everyone") }
+    if r.on("remove") { out.push(" remove reactions") }
+    if r.on("silent") { out.push(" silently") }
+    append_value(mut out, r, "messages", "messages ")
+    append_value(mut out, r, "format", "format ")
+    if r.flags.contains("schedule") {
+        let date = std.time.Timestamp { ns: timestamp(r.value("schedule")) * 1000000000 }
+        out.push(" scheduled for ${std.time.format_rfc3339(date)}")
+    }
+    append_value(mut out, r, "folder", "folder ")
+    append_value(mut out, r, "filter", "filter ")
+    append_value(mut out, r, "search-type", "in ")
+    append_value(mut out, r, "min-date", "after ")
+    append_value(mut out, r, "max-date", "before ")
+    if r.on("media-spoiler") { out.push(" with spoiler") }
+    if name == "media album" { out.push(" (${r.files.len()+1} photos)") }
+    if r.choices.len() > 1 { out.push(" (${r.choices.len()} selections)") }
+    if name == "poll create" {
+        let voters = if r.on("poll-public") { "public voters" } else { "anonymous" }
+        let multiple = if r.on("poll-multiple") { ", multiple choice" } else { "" }
+        out.push(" (${r.answers.len()} answers, $voters$multiple)")
+    }
+    out
+}

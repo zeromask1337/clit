@@ -1,0 +1,67 @@
+namespace clit
+
+// End-to-end pure-Blood tests covering catalog completeness, wire round-trips,
+// HTML/Markdown validation, and profile status / logout safety.
+
+test "all 134 catalog commands render help and have signatures" {
+    let all = names()
+    assert all.len() == 134
+    for name in all {
+        assert !signature(name).is_empty()
+        let h = help_text(name)
+        assert h.contains("clit $name")
+    }
+}
+
+test "wire encode and daemon parse_wire_req round-trip" {
+    let r = parse([
+        "send", "-1001234567890", "--text", "**hello**", "--format", "markdown",
+        "--reply-to", "42", "--silent", "--timeout=15s"
+    ])?
+    let encoded = wire(r)
+    let w = parse_wire_req(std.bytes.of_str(encoded).view_of())?
+    assert w.op == "v3/message send"
+    assert w.target == "-1001234567890"
+    assert w.text == "**hello**"
+    assert w.format == "markdown"
+    assert w.reply_to == 42i32
+    assert w.silent
+    assert w.timeout_ns == 15_000_000_000
+}
+
+test "HTML and Markdown previews work natively without external process" {
+    provide { std.sys.Clock.Fixed } {
+        let r1 = parse(["send", "me", "--text", "**bold** [ok](https://example.com)", "--format", "markdown", "--dry-run"])?
+        validate(mut r1)?
+        assert preview(r1, "default") == "send me format markdown"
+
+        let r2 = parse(["send", "me", "--text", "<b>bold</b> <a href=\"https://example.com\">ok</a>", "--format", "html", "--dry-run"])?
+        validate(mut r2)?
+        assert preview(r2, "default") == "send me format html"
+
+        let bad = parse(["send", "me", "--text", "<script>x</script>", "--format", "html", "--dry-run"])?
+        assert (try validate(mut bad)).is_err()
+    }
+}
+
+test "profile status handles missing, valid, and unsafe permissions" {
+    provide { std.sys.Host, std.os.Libc, Posix } {
+        let tok = random_base32_token()?
+        let pdir = "/tmp/clit-t-${tok[0..8]}"
+        posix_mkdir_all(pdir, 0o700u32)?
+        defer {
+            let _ = try posix_unlink("$pdir/account.json")
+            let _ = try std.sys.Fs.remove(pdir)
+        }
+        let s1 = status(pdir, "qa")?
+        assert s1 == "{\"ok\":true,\"profile\":\"qa\",\"running\":false}\n"
+
+        save_account(pdir, AccountConfig { app_id: 17349i32, app_hash: "test", user_id: 42 })?
+        let s2 = status(pdir, "qa")?
+        assert s2 == "{\"ok\":true,\"profile\":\"qa\",\"account\":42,\"test_app\":true,\"running\":false}\n"
+
+        posix_chmod(pdir, 0o755u32)?
+        assert (try status(pdir, "qa")).is_err()
+        posix_chmod(pdir, 0o700u32)?
+    }
+}

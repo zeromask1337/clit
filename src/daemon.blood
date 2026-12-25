@@ -1,0 +1,371 @@
+namespace clit
+
+// Pure-Blood background profile daemon:
+// - Spawns detached `__daemon <profile>` with fd 3 readiness pipe (fork + setsid + dup2 + exec_replace)
+// - Holds exclusive profile lock and listens on 0600 Unix domain socket `clit.sock`
+// - Multiplexes Telegram MTProto push updates, single-shot v3 RPCs, and live `watch` streams
+
+priv struct WatchSub {
+    fd: std.os.Fd
+    sub_id: u64
+    chat: i64
+    topic: i32
+    after: i32
+    expect: str
+    limit: i32
+    sent: i32 = 0i32
+    changes: bool
+    is_wait: bool = false
+    deadline_ns: u64 = 0
+    started_ns: u64
+}
+
+priv fn write_sock_line(fd: std.os.Fd, text: str) -> bool needs { std.os.Libc, std.sys.Clock } {
+    let b = std.bytes.of_str(text)
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    (try fd_write_all(fd, b.view_of(), deadline)).is_ok()
+}
+
+priv fn read_sock_line(fd: std.os.Fd, deadline_ns: u64) -> Vec<u8>
+    needs { std.os.Libc, std.sys.Clock } fails { Problem } {
+    let out: Vec<u8> = []
+    let tmp: [u8; 4096] = [0u8; 4096]
+    loop {
+        let now = std.sys.Clock.now()
+        if deadline_ns != 0 && now >= deadline_ns { fail operational("invalid daemon request") }
+        let n = std.os.Libc.read(fd.borrow().raw_fd(), mut tmp) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { continue }
+                if code == std.os.EAGAIN {
+                    let rem = std.num.clamp(((deadline_ns - now) / 1_000_000).to_i64(), 1, 500).to_i32()
+                    let pb = std.os.poll_batch(fd.borrow().raw_fd(), 1i16)
+                    let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), rem) catch { _ => 0i32 }
+                    continue
+                }
+                fail operational("invalid daemon request")
+            }
+        }
+        if n <= 0 { fail operational("invalid daemon request") }
+        for i in 0..n.to_u64() {
+            let b = tmp[i]
+            out.push(b)
+            if b == '\n' { return out }
+            if out.len() > 256 * 1024 { fail operational("request too large for daemon") }
+        }
+    }
+}
+
+priv fn daemon_listen(dir: str) -> std.os.Fd needs { std.sys.Fs, std.os.Libc } fails { Problem } {
+    let sock = "$dir/clit.sock"
+    let meta_opt: Option<std.sys.Stat> = try std.sys.Fs.lstat(sock)
+    if meta_opt is .Some(m) {
+        if (m.mode & 0o170000u16) != 0o140000u16 {
+            fail operational("unexpected file at daemon socket path")
+        }
+        posix_unlink(sock)?
+    }
+    let fd = std.os.unix_listen_with_mode(sock, 32i32, 0o600u32) catch {
+        _ => fail operational("cannot bind daemon socket")
+    }
+    fd
+}
+
+priv fn close_watchers(move ws: Vec<WatchSub>) needs { std.sys.Net } {
+    for w in move ws { std.sys.Net.close_quiet(move w.fd) }
+}
+
+priv fn daemon_serve(dir: str, profile: str, has_ready_fd: bool)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Signals, Posix }
+    fails { Problem } {
+    let lock_fd = lock_profile(dir, profile)?
+    defer std.sys.Fs.close_quiet(move lock_fd)
+
+    let client = MtClient.start(dir, profile)?
+    defer MtClient.close(move client)
+
+    let listener = daemon_listen(dir)?
+    defer {
+        std.sys.Net.close_quiet(move listener)
+        let _ = try posix_unlink("$dir/clit.sock")
+    }
+
+    // Notify parent over fd 3 if spawned in background
+    if has_ready_fd {
+        let ready_fd = std.os.from_raw(3i32)
+        let _ = write_sock_line(ready_fd, "{\"ok\":true}\n")
+        std.sys.Fs.close_quiet(move ready_fd)
+    }
+
+    let sigs = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term]) catch {
+        _ => fail operational("cannot open signal watcher")
+    }
+    defer { let _ = try std.sys.SignalWatcher.close(move sigs) }
+
+    let bus = EventBus.new()
+    let watchers: Vec<WatchSub> = []
+    defer close_watchers(move watchers)
+    let stopping = false
+    let last_ping_ns = std.sys.Clock.now()
+
+    while !stopping && !client.shutdown_requested {
+        if (std.sys.Signals.try_recv(sigs) catch { _ => .None }).is_some() { break }
+
+        // Periodic MTProto keepalive ping every 30s so Telegram keeps pushing updates
+        let now_ping = std.sys.Clock.now()
+        if now_ping >= last_ping_ns + 30_000_000_000 {
+            last_ping_ns = now_ping
+            let _ = try client.conn.send_ping(now_ping.to_i64())
+        }
+
+        // 1. Poll Unix listener for incoming CLI connections (short timeout 50ms)
+        let pb = std.os.poll_batch(listener.borrow().raw_fd(), 1i16)
+        let ready_n = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(1), 50i32) catch { _ => 0i32 }
+        if ready_n > 0i32 {
+            match (try std.os.unix_accept(listener)) {
+                .Err(_) => (),
+                .Ok(cli_fd) => {
+                let req_res: Result<WireReq, Problem> = try {
+                    let line = read_sock_line(cli_fd, std.sys.Clock.now() + 2_000_000_000)?
+                    parse_wire_req(line.view_of())?
+                }
+                match req_res {
+                    .Err(p) => {
+                        let _ = write_sock_line(cli_fd, err_json(p.message, 0, 0))
+                        std.sys.Net.close_quiet(move cli_fd)
+                    },
+                    .Ok(req) => {
+                        if req.op == "ping" {
+                            let _ = write_sock_line(cli_fd, "{\"ok\":true,\"ms\":0}\n")
+                            std.sys.Net.close_quiet(move cli_fd)
+                        } else if req.op == "stop" {
+                            let _ = write_sock_line(cli_fd, "{\"ok\":true,\"ms\":0}\n")
+                            std.sys.Net.close_quiet(move cli_fd)
+                            stopping = true
+                        } else if !req.op.starts_with("v3/") {
+                            let _ = write_sock_line(cli_fd, err_json(INCOMPATIBLE.clone(), 0, 0))
+                            std.sys.Net.close_quiet(move cli_fd)
+                        } else {
+                            let stripped = req.op[3..req.op.len()].clone()
+                            req.op = move stripped
+                            if req.op is "watch" | "wait" {
+                                let is_wait = req.op == "wait"
+                                let t0 = std.sys.Clock.now()
+                                let setup: Result<(i64, i64, i32), Problem> = try {
+                                    let p = client.resolve(req.target, req.timeout_ns.to_u64())?
+                                    let sender: i64 = if req.from.is_empty() { 0 } else { client.resolve(req.from, req.timeout_ns.to_u64())?.id }
+                                    let cur_after = req.after
+                                    if is_wait && cur_after == 0i32 {
+                                        let (_, hist) = mt_messages(mut client, p, "", "", .None, req.topic, 0i32, 0i32, 0i32, 0i32, 1i32, 5_000_000_000)?
+                                        if !hist.is_empty() { cur_after = hist[0].i32("id") }
+                                    }
+                                    (p.id, sender, cur_after)
+                                }
+                                match setup {
+                                    .Err(p) => {
+                                        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+                                        let (msg, wait) = format_rpc_error_safe(p)
+                                        let _ = write_sock_line(cli_fd, err_json(msg, wait, ms))
+                                        std.sys.Net.close_quiet(move cli_fd)
+                                    },
+                                    .Ok((chat_id, sender_id, cur_after)) => {
+                                        let sub_id = bus.subscribe(chat_id, sender_id, !is_wait && req.changes)
+                                        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+                                        let ready_ok = if is_wait {
+                                            true
+                                        } else {
+                                            let ready_line = "{\"ok\":true,\"action\":\"watch\",\"chat\":$chat_id,\"event\":\"ready\",\"ms\":$ms}\n"
+                                            write_sock_line(cli_fd, ready_line)
+                                        }
+                                        if ready_ok {
+                                            watchers.push(WatchSub {
+                                                fd: move cli_fd,
+                                                sub_id,
+                                                chat: chat_id,
+                                                topic: req.topic,
+                                                after: cur_after,
+                                                expect: req.expect,
+                                                limit: if is_wait { 1i32 } else { req.limit },
+                                                changes: !is_wait && req.changes,
+                                                is_wait,
+                                                deadline_ns: if is_wait { t0 + req.timeout_ns.to_u64() } else { 0 },
+                                                started_ns: t0,
+                                            })
+                                        } else {
+                                            bus.unsubscribe(sub_id)
+                                            std.sys.Net.close_quiet(move cli_fd)
+                                        }
+                                    }
+                                }
+                            } else {
+                                let reply = execute_v3(req, mut client, mut bus)
+                                let _ = write_sock_line(cli_fd, reply)
+                                std.sys.Net.close_quiet(move cli_fd)
+                            }
+                        }
+                    }
+                }
+                }
+            }
+        }
+
+        // 2. Poll Telegram socket for live updates (non-blocking 20ms)
+        let batches = client.conn.poll_updates(20i32) catch { _ => [] }
+        for b in move batches { client.dispatch_updates(b, mut bus) }
+
+        // 3. Flush events to active `watch` and `wait` subscribers
+        if !watchers.is_empty() {
+            let now_w = std.sys.Clock.now()
+            let alive: Vec<WatchSub> = []
+            for w in move std.mem.take(mut watchers) {
+                let (evs, gapped) = bus.drain(w.sub_id)
+                let keep = true
+                if gapped {
+                    let ms = (now_w - w.started_ns) / 1_000_000
+                    if w.is_wait {
+                        let _ = write_sock_line(w.fd, err_json("watch lost updates, reconcile with history before restarting", 0, ms))
+                    } else {
+                        let _ = write_sock_line(w.fd, "{\"ok\":false,\"action\":\"watch\",\"error\":\"watch lost updates, reconcile with history before restarting\",\"ms\":$ms}\n")
+                    }
+                    keep = false
+                } else {
+                    for ev in evs {
+                        if ev.id <= w.after { continue }
+                        let is_change = !w.is_wait && (ev.kind is "delete" | "reactions")
+                        if !is_change {
+                            if ev.out || ev.service { continue }
+                            if w.topic > 0i32 && ev.topic != w.topic { continue }
+                            if !w.expect.is_empty() && !ev.text.contains(w.expect) { continue }
+                        }
+                        let ms = (now_w - w.started_ns) / 1_000_000
+                        if w.is_wait {
+                            let frame = "{\"ok\":true,\"action\":\"wait\",\"chat\":${w.chat},\"message\":${ev.json_msg},\"ms\":$ms}\n"
+                            let _ = write_sock_line(w.fd, frame)
+                            keep = false
+                            break
+                        }
+                        let frame = "{\"ok\":true,\"action\":\"watch\",\"chat\":${w.chat},\"event\":${std.json.encode(ev.kind)},\"message\":${ev.json_msg},\"ms\":$ms}\n"
+                        if !write_sock_line(w.fd, frame) { keep = false; break }
+                        w.sent += 1i32
+                        if w.limit > 0i32 && w.sent >= w.limit {
+                            let _ = write_sock_line(w.fd, "{\"ok\":true,\"action\":\"watch\",\"chat\":${w.chat},\"event\":\"end\",\"ms\":$ms}\n")
+                            keep = false
+                            break
+                        }
+                    }
+                    if keep && w.deadline_ns != 0 && now_w >= w.deadline_ns {
+                        let ms = (now_w - w.started_ns) / 1_000_000
+                        let _ = write_sock_line(w.fd, err_json("timeout waiting for an incoming message", 0, ms))
+                        keep = false
+                    }
+                }
+                if keep {
+                    alive.push(move w)
+                } else {
+                    bus.unsubscribe(w.sub_id)
+                    std.sys.Net.close_quiet(move w.fd)
+                }
+            }
+            let old_ws = std.mem.replace(mut watchers, move alive)
+            close_watchers(move old_ws)
+        }
+    }
+}
+
+priv fn daemon_child(dir: str, profile: str) -> u8
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Signals, Posix } {
+    let res: Result<(), Problem> = try daemon_serve(dir, profile, true)
+    if res is .Err(p) {
+        let ready_fd = std.os.from_raw(3i32)
+        let _ = write_sock_line(ready_fd, err_json(p.message, 0, 0))
+        std.sys.Fs.close_quiet(move ready_fd)
+        return 1
+    }
+    0
+}
+
+priv fn daemon_start(dir: str, profile: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.os.Libc, Posix }
+    fails { Problem } {
+    if running(dir)? { return }
+    let _ = load_account(dir, profile)?
+    let self_bin = std.sys.Process.self_path() catch { _ => fail operational("cannot locate clit") }
+    let (r_fd, w_fd) = posix_pipe()?
+    let pid = Posix.fork() catch {
+        _ => {
+            std.sys.Fs.close_quiet(move r_fd)
+            std.sys.Fs.close_quiet(move w_fd)
+            fail operational("cannot fork daemon")
+        }
+    }
+    if pid == 0i32 {
+        // Detached child: new session, wire w_fd to fd 3, redirect stdio to /dev/null, exec self `__daemon <profile>`
+        std.sys.Fs.close_quiet(move r_fd)
+        let _ = try Posix.setsid()
+        let w_raw = std.os.into_raw(move w_fd)
+        if w_raw != 3i32 {
+            let _ = try Posix.dup2(w_raw, 3i32)
+            std.sys.Fs.close_quiet(std.os.from_raw(w_raw))
+        }
+        match (try posix_open_fd("/dev/null", std.os.O_RDWR, 0u32)) {
+            .Ok(dn) => {
+                let dn_raw = std.os.into_raw(move dn)
+                let _ = try Posix.dup2(dn_raw, 0i32)
+                let _ = try Posix.dup2(dn_raw, 1i32)
+                let _ = try Posix.dup2(dn_raw, 2i32)
+                if dn_raw > 2i32 && dn_raw != 3i32 {
+                    std.sys.Fs.close_quiet(std.os.from_raw(dn_raw))
+                }
+            },
+            .Err(_) => ()
+        }
+        let argv: Vec<str> = [self_bin.clone(), "__daemon", profile.clone()]
+        let _ = try std.sys.exec_replace(self_bin, argv, std.sys.Env.snapshot())
+        Posix._exit(1i32)
+        return
+    } else {
+        // Parent: close write end and wait up to 30s on readiness pipe
+        std.sys.Fs.close_quiet(move w_fd)
+        defer std.sys.Fs.close_quiet(move r_fd)
+        let line = read_sock_line(r_fd, std.sys.Clock.now() + 30_000_000_000) catch {
+            _ => {
+                let _ = try std.sys.Process.kill(pid.to_u64(), 9i32)
+                fail operational("daemon startup failed")
+            }
+        }
+        let c = std.json.Cursor.new(line.view_of())
+        let ok = c.bool_or("ok", false) catch { _ => false }
+        if !ok {
+            let msg = c.str_or("error", "daemon startup failed") catch { _ => "daemon startup failed" }
+            fail operational(move msg)
+        }
+    }
+}
+
+priv fn wait_daemon_stopped(dir: str, profile: str) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Posix } fails { Problem } {
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    loop {
+        match (try lock_profile(dir, profile)) {
+            .Ok(fd) => {
+                std.sys.Fs.close_quiet(move fd)
+                return
+            },
+            .Err(_) => ()
+        }
+        if std.sys.Clock.now() >= deadline { fail operational("shutdown still in progress") }
+        let pb = std.os.poll_batch(-1i32, 0i16)
+        let _ = std.os.Libc.poll(mut pb, std.ffi.CNfds.from_u64(0), 25i32) catch { _ => 0i32 }
+    }
+}
+
+priv fn daemon_stop(dir: str, profile: str)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, Posix }
+    fails { Problem } {
+    if !running(dir)? { return }
+    let fd = std.os.unix_connect_nonblocking("$dir/clit.sock") catch {
+        _ => fail operational("cannot connect to profile daemon")
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    let _ = write_sock_line(fd, "{\"Op\":\"stop\"}\n")
+    let _ = try read_sock_line(fd, std.sys.Clock.now() + 5_000_000_000)
+    wait_daemon_stopped(dir, profile)?
+}

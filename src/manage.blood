@@ -1,0 +1,128 @@
+namespace clit
+
+priv fn account(r: Request) fails { Problem } {
+    match r.name {
+        "account update" => {
+            let clear_last = r.on("account-clear-last-name")
+            let clear_about = r.on("account-clear-about")
+            let about = r.value("about")
+            if !clear_last && !clear_about && about.is_empty() && !r.flags.contains("account-first-name") && !r.flags.contains("account-last-name") {
+                fail usage("account update requires a name or bio change")
+            }
+            if (clear_last && r.flags.contains("account-last-name")) || (clear_about && !about.is_empty()) {
+                fail usage("cannot set and clear the same field")
+            }
+            for key in ["account-first-name", "account-last-name"] {
+                let s = r.value(key)
+                if !s.is_empty() && (!valid_text(s, 64) || controls(s)) {
+                    fail usage("account names must contain 1–64 valid characters without control characters")
+                }
+            }
+            if !about.is_empty() && !valid_text(about, 140) { fail usage("--about must contain 1–140 valid characters") }
+        },
+        "account username" => {
+            let s = r.value("username")
+            if r.on("remove") != s.is_empty() { fail usage("choose --username or --remove") }
+            if !s.is_empty() && (!username(s) || (s.strip_prefix("@") ?? s.clone()).len() < 5 || s.ends_with("_")) {
+                fail usage("use a 5–32 character username starting with a letter and ending with a letter or digit")
+            }
+        },
+        "account block" | "account unblock" => {
+            let name = r.target.strip_prefix("@") ?? r.target.clone()
+            let id = decimal(r.target)
+            if !(username(r.target) && !std.text.eq_ignore_ascii_case(name, "me")) && !(id > 0 && id < 1099511627776) {
+                fail usage("provide another user's username or positive ID")
+            }
+        },
+        "privacy get" | "privacy set" => {
+            let keys = "last-seen invites calls calls-p2p forwards profile-photo phone-number added-by-phone voice-messages about birthday gifts-auto-save no-paid-messages saved-music"
+            if !keys.split(" ").contains(r.value("privacy-key")) { fail usage("choose a --privacy-key from $keys") }
+            if !(r.value("privacy-rule") is "" | "everyone" | "contacts" | "nobody") {
+                fail usage("--privacy-rule must be everyone, contacts or nobody")
+            }
+        },
+        _ => ()
+    }
+}
+
+priv fn channels(r: Request) fails { Problem } {
+    if !r.target.is_empty() && !channel(r.target) { fail usage("expected a channel or supergroup username or signed ID") }
+    if r.flags.contains("title") && !valid_text(r.value("title"), 128) { fail usage("--title requires 1–128 valid characters") }
+    if r.flags.contains("channel-about") && !valid_text(r.value("channel-about"), 255) {
+        fail usage("--channel-about requires 1–255 valid characters")
+    }
+    if r.name == "channel about" && r.on("remove") == r.flags.contains("channel-about") {
+        fail usage("choose --channel-about or --remove")
+    }
+    if r.name == "channel username" {
+        let s = r.value("channel-username")
+        if r.on("remove") != s.is_empty() { fail usage("choose --channel-username or --remove") }
+        if !s.is_empty() && (!username(s) || s.ends_with("_") || s.contains("__") || (s.strip_prefix("@") ?? s.clone()).len() < 5) {
+            fail usage("--channel-username requires 5–32 letters, digits or underscores, starting with a letter and without trailing or repeated underscores")
+        }
+    }
+    if !(r.value("channel-signatures") is "" | "on" | "off" | "profiles") {
+        fail usage("--channel-signatures must be on, off or profiles")
+    }
+}
+
+priv fn group_cursor(s: str, list: bool) -> bool {
+    let sep = s.find(":") ?? s.len()
+    if sep == s.len() || !id32(s[0..sep]) { return false }
+    let rest = s[sep+1..s.len()].clone()
+    if rest.len() > 512 { return false }
+    if list { return (try invite(rest)).is_ok() }
+    decimal(rest) > 0
+}
+
+priv fn groups(r: Request) needs { std.sys.Clock } fails { Problem } {
+    if r.target == "me" || (!username(r.target) && decimal(r.target) >= 0) { fail usage("provide a chat username or negative chat ID") }
+    let filter = r.value("group-filter")
+    let query = r.value("query")
+    let user = r.value("user")
+    if !(filter is "" | "recent" | "restricted" | "banned" | "admins" | "bots") {
+        fail usage("invalid --group-filter, use recent, admins, bots, banned or restricted")
+    }
+    if (filter is "admins" | "bots") && !query.is_empty() { fail usage("--query cannot filter admins or bots") }
+    let rights = r.value("rights")
+    if !rights.is_empty() && !(r.name == "group admin grant" && rights == "basic_admin") {
+        let allowed = if r.name == "group admin grant" {
+            "change_info,delete_messages,ban_users,invite_users,pin_messages,add_admins,manage_call,manage_topics"
+        } else {
+            "send_messages,send_media,send_stickers,send_gifs,send_games,send_inline,embed_links,send_polls,change_info,invite_users,pin_messages,manage_topics,send_photos,send_videos,send_roundvideos,send_audios,send_voices,send_docs,send_plain,send_reactions"
+        }
+        if rights.len() > allowed.len() { fail usage("provide an explicit, non-empty --rights list") }
+        if !unique_items(rights, allowed) { fail usage("unknown, empty or duplicate --rights entry, see command help") }
+    }
+    let until = r.number("until")
+    let limit = r.number("invite-limit")
+    let approval = r.value("invite-approval")
+    let title = r.value("title")
+    if r.name == "invite edit" && title.is_empty() && until == 0 && limit == 0 && approval.is_empty() {
+        fail usage("invite edit requires a change to the title, expiry, usage limit or approval")
+    }
+    if !title.is_empty() && !valid_text(title, 32) { fail usage("invite title must contain 1–32 valid characters") }
+    if limit < 0 || limit > 99999 { fail usage("--invite-limit must be 1 through 99999") }
+    if !(approval is "" | "on" | "off") { fail usage("use --invite-approval on or off") }
+    if approval == "on" && limit != 0 { fail usage("approval links cannot have a usage limit") }
+    let url = r.value("invite-link")
+    if !query.is_empty() && !url.is_empty() { fail usage("choose --query or --invite-link") }
+    if !user.is_empty() && (!peer(user) || user.starts_with("-") || (user == "me" && r.name != "group member")) {
+        fail usage("provide another username or user ID with --user")
+    }
+    if !query.is_empty() && !valid_text(query, 128) { fail usage("--query must contain 1–128 valid characters") }
+    if url.len() > 512 { fail usage("invite link too long") }
+    if !url.is_empty() && (try invite(url)).is_err() { fail usage("provide a private Telegram URL with --invite-link") }
+    if r.flags.contains("cursor") && !group_cursor(r.value("cursor"), r.name == "invite list") {
+        fail usage("invalid --cursor, use next_cursor from the same invite command")
+    }
+    if until != 0 {
+        let now = std.sys.Clock.wall().ns
+        if until > 2147483647 || until <= (now + r.timeout()) / 1000000000 {
+            fail usage("--until must be a future Unix timestamp through 2147483647 beyond the operation timeout")
+        }
+        if (r.name is "group ban" | "group restrict") && (until <= (now + r.timeout()) / 1000000000 + 30 || until > now / 1000000000 + 31536000) {
+            fail usage("temporary bans and restrictions must last longer than 30s plus the timeout and at most 365 days")
+        }
+    }
+}

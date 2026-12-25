@@ -1,0 +1,1459 @@
+namespace clit
+
+// Daemon v3 request parser and dispatcher covering all 134 clit commands + archive ops.
+
+pub struct WireReq {
+    op: str = ""
+    target: str = ""
+    group: str = ""
+    payload: str = ""
+    text: str = ""
+    button: str = ""
+    message: i32 = 0i32
+    topic: i32 = 0i32
+    expect: str = ""
+    fresh: bool = false
+    changes: bool = false
+    no_wait: bool = false
+    dry_run: bool = false
+    debug: bool = false
+    limit: i32 = 10i32
+    timeout_ns: i64 = 10_000_000_000
+    query: str = ""
+    from: str = ""
+    to: str = ""
+    user: str = ""
+    title: str = ""
+    cursor: str = ""
+    before: i32 = 0i32
+    after: i32 = 0i32
+    offset: i32 = 0i32
+    reply_to: i32 = 0i32
+    unread: bool = false
+    archived: bool = false
+    emoji: str = ""
+    file: str = ""
+    output: str = ""
+    silent: bool = false
+    no_preview: bool = false
+    remove: bool = false
+    confirm: bool = false
+    revoke: bool = false
+    // Account
+    account_first_name: str = ""
+    account_last_name: str = ""
+    about: str = ""
+    account_clear_last_name: bool = false
+    account_clear_about: bool = false
+    username: str = ""
+    privacy_key: str = ""
+    privacy_rule: str = ""
+    // Channels / Archive
+    channel_about: str = ""
+    channel_username: str = ""
+    channel_signatures: str = ""
+    archive_content: bool = false
+    archive_after: i32 = 0i32
+    archive_ids: Vec<i32> = []
+    archive_media_id: i64 = 0
+    archive_size: i64 = 0
+    archive_offset: i64 = 0
+    // Forums
+    topic_color: str = ""
+    topic_icon: str = ""
+    // Groups / Invites
+    group_filter: str = ""
+    rights: str = ""
+    until: i32 = 0i32
+    invite_link: str = ""
+    invite_approval: str = ""
+    invite_limit: i32 = 0i32
+    invite_revoked: bool = false
+    // Inbox
+    folder: i32 = 0i32
+    folder_types: str = ""
+    folder_skip: str = ""
+    folder_include: str = ""
+    folder_exclude: str = ""
+    folder_remove: str = ""
+    filter: str = ""
+    min_date: str = ""
+    max_date: str = ""
+    search_type: str = ""
+    // Media / Polls
+    album_files: Vec<str> = []
+    media_spoiler: bool = false
+    poll_answers: Vec<str> = []
+    poll_choices: Vec<i64> = []
+    poll_multiple: bool = false
+    poll_public: bool = false
+    // Messaging
+    format: str = ""
+    schedule: str = ""
+    messages: str = ""
+    // Platform
+    story_id: i32 = 0i32
+    call_id: str = ""
+    call_missed: bool = false
+    stars_direction: str = ""
+}
+
+priv fn parse_str_array(c: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let f_opt: Option<std.json.Cursor> = try c.field(key)
+    if f_opt is .Some(fc) {
+        let cur = fc
+        loop {
+            let el = cur.next_elem() catch { _ => break }
+            let .Some(it) = el else { break }
+            let s = it.as_str() catch { _ => continue }
+            out.push(move s)
+        }
+    }
+    out
+}
+
+priv fn parse_i64_array(c: std.json.Cursor, key: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let f_opt: Option<std.json.Cursor> = try c.field(key)
+    if f_opt is .Some(fc) {
+        let cur = fc
+        loop {
+            let el = cur.next_elem() catch { _ => break }
+            let .Some(it) = el else { break }
+            let n = it.as_i64() catch { _ => continue }
+            out.push(n)
+        }
+    }
+    out
+}
+
+priv fn parse_wire_req(line: [u8]) -> WireReq fails { Problem } {
+    let src = std.json.Cursor.new(line)
+    let .Some(c) = (src.next_doc() catch { _ => fail operational("invalid daemon request") }) else {
+        fail operational("invalid daemon request")
+    }
+    let r = WireReq {
+        op: c.str_or("Op", "") catch { _ => "" },
+        target: c.str_or("Target", "") catch { _ => "" },
+        group: c.str_or("Group", "") catch { _ => "" },
+        payload: c.str_or("Payload", "") catch { _ => "" },
+        text: c.str_or("Text", "") catch { _ => "" },
+        button: c.str_or("Button", "") catch { _ => "" },
+        message: (c.i64_or("Message", 0) catch { _ => 0 }).to_i32(),
+        topic: (c.i64_or("Topic", 0) catch { _ => 0 }).to_i32(),
+        expect: c.str_or("Expect", "") catch { _ => "" },
+        fresh: c.bool_or("Fresh", false) catch { _ => false },
+        changes: c.bool_or("Changes", false) catch { _ => false },
+        no_wait: c.bool_or("NoWait", false) catch { _ => false },
+        dry_run: c.bool_or("DryRun", false) catch { _ => false },
+        debug: c.bool_or("Debug", false) catch { _ => false },
+        limit: (c.i64_or("Limit", 10) catch { _ => 10 }).to_i32(),
+        timeout_ns: c.i64_or("Timeout", 10_000_000_000) catch { _ => 10_000_000_000 },
+        query: c.str_or("Query", "") catch { _ => "" },
+        from: c.str_or("From", "") catch { _ => "" },
+        to: c.str_or("To", "") catch { _ => "" },
+        user: c.str_or("User", "") catch { _ => "" },
+        title: c.str_or("Title", "") catch { _ => "" },
+        cursor: c.str_or("Cursor", "") catch { _ => "" },
+        before: (c.i64_or("Before", 0) catch { _ => 0 }).to_i32(),
+        after: (c.i64_or("After", 0) catch { _ => 0 }).to_i32(),
+        offset: (c.i64_or("Offset", 0) catch { _ => 0 }).to_i32(),
+        reply_to: (c.i64_or("ReplyTo", 0) catch { _ => 0 }).to_i32(),
+        unread: c.bool_or("Unread", false) catch { _ => false },
+        archived: c.bool_or("Archived", false) catch { _ => false },
+        emoji: c.str_or("Emoji", "") catch { _ => "" },
+        file: c.str_or("File", "") catch { _ => "" },
+        output: c.str_or("Output", "") catch { _ => "" },
+        silent: c.bool_or("Silent", false) catch { _ => false },
+        no_preview: c.bool_or("NoPreview", false) catch { _ => false },
+        remove: c.bool_or("Remove", false) catch { _ => false },
+        confirm: c.bool_or("Confirm", false) catch { _ => false },
+        revoke: c.bool_or("Revoke", false) catch { _ => false },
+        account_first_name: c.str_or("AccountFirstName", "") catch { _ => "" },
+        account_last_name: c.str_or("AccountLastName", "") catch { _ => "" },
+        about: c.str_or("About", "") catch { _ => "" },
+        account_clear_last_name: c.bool_or("AccountClearLastName", false) catch { _ => false },
+        account_clear_about: c.bool_or("AccountClearAbout", false) catch { _ => false },
+        username: c.str_or("Username", "") catch { _ => "" },
+        privacy_key: c.str_or("PrivacyKey", "") catch { _ => "" },
+        privacy_rule: c.str_or("PrivacyRule", "") catch { _ => "" },
+        channel_about: c.str_or("ChannelAbout", "") catch { _ => "" },
+        channel_username: c.str_or("ChannelUsername", "") catch { _ => "" },
+        channel_signatures: c.str_or("ChannelSignatures", "") catch { _ => "" },
+        topic_color: c.str_or("TopicColor", "") catch { _ => "" },
+        topic_icon: c.str_or("TopicIcon", "") catch { _ => "" },
+        group_filter: c.str_or("GroupFilter", "") catch { _ => "" },
+        rights: c.str_or("Rights", "") catch { _ => "" },
+        until: (c.i64_or("Until", 0) catch { _ => 0 }).to_i32(),
+        invite_link: c.str_or("InviteLink", "") catch { _ => "" },
+        invite_approval: c.str_or("InviteApproval", "") catch { _ => "" },
+        invite_limit: (c.i64_or("InviteLimit", 0) catch { _ => 0 }).to_i32(),
+        invite_revoked: c.bool_or("InviteRevoked", false) catch { _ => false },
+        folder: (c.i64_or("Folder", 0) catch { _ => 0 }).to_i32(),
+        folder_types: c.str_or("FolderTypes", "") catch { _ => "" },
+        folder_skip: c.str_or("FolderSkip", "") catch { _ => "" },
+        folder_include: c.str_or("FolderInclude", "") catch { _ => "" },
+        folder_exclude: c.str_or("FolderExclude", "") catch { _ => "" },
+        folder_remove: c.str_or("FolderRemove", "") catch { _ => "" },
+        filter: c.str_or("Filter", "") catch { _ => "" },
+        min_date: c.str_or("MinDate", "") catch { _ => "" },
+        max_date: c.str_or("MaxDate", "") catch { _ => "" },
+        search_type: c.str_or("SearchType", "") catch { _ => "" },
+        album_files: parse_str_array(c, "AlbumFiles"),
+        media_spoiler: c.bool_or("MediaSpoiler", false) catch { _ => false },
+        poll_answers: parse_str_array(c, "PollAnswers"),
+        poll_choices: parse_i64_array(c, "PollChoices"),
+        poll_multiple: c.bool_or("PollMultiple", false) catch { _ => false },
+        poll_public: c.bool_or("PollPublic", false) catch { _ => false },
+        format: c.str_or("Format", "") catch { _ => "" },
+        schedule: c.str_or("Schedule", "") catch { _ => "" },
+        messages: c.str_or("Messages", "") catch { _ => "" },
+        story_id: (c.i64_or("StoryID", 0) catch { _ => 0 }).to_i32(),
+        call_id: c.str_or("CallID", "") catch { _ => "" },
+        call_missed: c.bool_or("CallMissed", false) catch { _ => false },
+        stars_direction: c.str_or("StarsDirection", "") catch { _ => "" },
+    }
+    let a_opt: Option<std.json.Cursor> = try c.field("Archive")
+    if a_opt is .Some(ac) {
+        r.archive_content = ac.bool_or("Content", false) catch { _ => false }
+        r.archive_after = (ac.i64_or("After", 0) catch { _ => 0 }).to_i32()
+        for v in parse_i64_array(ac, "IDs") { r.archive_ids.push(v.to_i32()) }
+        r.archive_media_id = ac.i64_or("MediaID", 0) catch { _ => 0 }
+        r.archive_size = ac.i64_or("Size", 0) catch { _ => 0 }
+        r.archive_offset = ac.i64_or("Offset", 0) catch { _ => 0 }
+    }
+    if r.timeout_ns <= 0 { r.timeout_ns = 10_000_000_000 }
+    r
+}
+
+priv fn ok_json(action: str, fields: str, ms: u64) -> str {
+    let out = "{\"ok\":true"
+    if !action.is_empty() { out.push(",\"action\":${std.json.encode(action)}") }
+    if !fields.is_empty() { out.push(",$fields") }
+    out.push(",\"ms\":$ms}\n")
+    out
+}
+
+priv fn err_json(msg: str, retry_after: i64, ms: u64) -> str {
+    let out = "{\"ok\":false,\"error\":${std.json.encode(msg)}"
+    if retry_after > 0 { out.push(",\"retry_after_seconds\":$retry_after") }
+    out.push(",\"ms\":$ms}\n")
+    out
+}
+
+priv fn format_rpc_error_safe(p: Problem) -> (str, i64) {
+    if rpc_error_from_problem(p) is .Some(e) {
+        if e.kind == "FLOOD_WAIT" && e.arg > 0 {
+            return ("Telegram rate limit, wait ${e.arg} seconds", e.arg)
+        }
+        return ("Telegram rejected the request (${e.kind})", 0)
+    }
+    (p.message.clone(), 0)
+}
+
+priv fn encode_raw_input_peer(o: TlObj, self_id: i64) -> (i64, Vec<u8>) {
+    let tw = TlWriter.new()
+    if o.cid == CT_INPUT_PEER_SELF {
+        tw.u32(CT_INPUT_PEER_SELF)
+        (self_id, move tw.buf)
+    } else if o.cid == CT_INPUT_PEER_USER {
+        let uid = o.i64("user_id")
+        tw.u32(CT_INPUT_PEER_USER); tw.i64(uid); tw.i64(o.i64("access_hash"))
+        (uid, move tw.buf)
+    } else if o.cid == CT_INPUT_PEER_CHAT {
+        let cid = o.i64("chat_id")
+        tw.u32(CT_INPUT_PEER_CHAT); tw.i64(cid)
+        (-cid, move tw.buf)
+    } else if o.cid == CT_INPUT_PEER_CHANNEL {
+        let chid = o.i64("channel_id")
+        tw.u32(CT_INPUT_PEER_CHANNEL); tw.i64(chid); tw.i64(o.i64("access_hash"))
+        (-1_000_000_000_000 - chid, move tw.buf)
+    } else {
+        (0, [])
+    }
+}
+
+priv fn execute_v3_inner(r: WireReq, mut c: MtClient, mut bus: EventBus) -> (str, str)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Net, Posix }
+    fails { Problem } {
+    let op = r.op.clone()
+    let tmo = r.timeout_ns.to_u64()
+    let action = match op {
+        "check" | "join" | "start" | "startgroup" | "send" | "press" => "",
+        "message send" => "send",
+        "chat join" => "join",
+        _ => op.clone()
+    }
+
+    match op {
+        "me" => {
+            let p = c.resolve("me", tmo)?
+            (action, "\"chat\":${p.id},\"peer\":${p.to_json()}")
+        },
+        "resolve" => {
+            let p = c.resolve(r.target, tmo)?
+            (action, "\"chat\":${p.id},\"peer\":${p.to_json()}")
+        },
+        "dialogs" => {
+            let (ds, next) = mt_list_dialogs(mut c, r.query, r.folder, r.archived, r.unread, r.cursor, r.limit, tmo)?
+            let f = "\"dialogs\":$ds"
+            if !next.is_empty() { f.push(",\"next_cursor\":${std.json.encode(next)}") }
+            (action, move f)
+        },
+        "contacts" => {
+            let ps = mt_contacts(mut c, r.query, r.offset, r.limit, tmo)?
+            (action, "\"peers\":$ps")
+        },
+        "find" => {
+            let ps = mt_find(mut c, r.query, r.limit, tmo)?
+            (action, "\"peers\":$ps")
+        },
+        "search-all" => {
+            let min_d = if r.min_date.is_empty() { 0i32 } else { timestamp(r.min_date).to_i32() }
+            let max_d = if r.max_date.is_empty() { 0i32 } else { timestamp(r.max_date).to_i32() }
+            let (ms, next) = mt_search_all(mut c, r.query, r.filter, r.search_type, r.folder, r.archived, min_d, max_d, r.cursor, r.limit, tmo)?
+            let f = "\"messages\":$ms"
+            if !next.is_empty() { f.push(",\"next_cursor\":${std.json.encode(next)}") }
+            (action, move f)
+        },
+        "get" => {
+            let p = c.resolve(r.target, tmo)?
+            let m = mt_get_raw_msg(mut c, p, r.message, tmo)?
+            (action, "\"chat\":${p.id},\"message_id\":${r.message},\"message\":${tl_message_to_json(m, c)}")
+        },
+        "history" | "search" => {
+            let p = c.resolve(r.target, tmo)?
+            let fp: Option<PeerInfo> = if r.from.is_empty() { .None } else { .Some(c.resolve(r.from, tmo)?) }
+            let min_d = if r.min_date.is_empty() { 0i32 } else { timestamp(r.min_date).to_i32() }
+            let max_d = if r.max_date.is_empty() { 0i32 } else { timestamp(r.max_date).to_i32() }
+            let (ms, _) = mt_messages(mut c, p, r.query, r.filter, fp, r.topic, r.before, r.after, min_d, max_d, r.limit, tmo)?
+            (action, "\"chat\":${p.id},\"messages\":$ms")
+        },
+        "wait" => {
+            let p = c.resolve(r.target, tmo)?
+            let sender: i64 = if r.from.is_empty() { 0 } else { c.resolve(r.from, tmo)?.id }
+            let mj = mt_wait_incoming(mut c, mut bus, p, sender, r.topic, r.after, r.expect, tmo)?
+            (action, "\"chat\":${p.id},\"message\":$mj")
+        },
+        "message send" | "reply" => {
+            let p = c.resolve(r.target, tmo)?
+            let rto = if op == "reply" { r.message } else { r.reply_to }
+            let sched = if r.schedule.is_empty() { 0i32 } else { timestamp(r.schedule).to_i32() }
+            let sent = if !r.file.is_empty() {
+                mt_send_file_doc(mut c, p, r.file, r.text, r.format, rto, r.topic, r.silent, sched, tmo)?
+            } else {
+                mt_send_text(mut c, p, r.text, r.format, rto, r.topic, r.silent, r.no_preview, sched, tmo)?
+            }
+            if sched > 0i32 {
+                (action, "\"chat\":${p.id},\"scheduled_id\":$sent,\"schedule_date\":$sched")
+            } else {
+                (action, "\"chat\":${p.id},\"sent\":$sent")
+            }
+        },
+        "edit" => {
+            let p = c.resolve(r.target, tmo)?
+            mt_edit_text(mut c, p, r.message, r.text, r.format, r.no_preview, tmo)?
+            (action, "\"chat\":${p.id},\"message_id\":${r.message}")
+        },
+        "forward" => {
+            let from = c.resolve(r.target, tmo)?
+            let to = c.resolve(r.to, tmo)?
+            let sent = mt_forward(mut c, from, to, r.message, r.topic, r.silent, tmo)?
+            (action, "\"chat\":${from.id},\"to\":${to.id},\"message_id\":${r.message},\"sent\":$sent")
+        },
+        "delete" => {
+            let p = c.resolve(r.target, tmo)?
+            mt_delete(mut c, p, r.message, r.revoke, tmo)?
+            (action, "\"chat\":${p.id},\"message_id\":${r.message}")
+        },
+        "react" => {
+            let p = c.resolve(r.target, tmo)?
+            let res = mt_react(mut c, p, r.message, if r.remove { "" } else { r.emoji }, tmo)?
+            c.dispatch_updates(res, mut bus)
+            (action, "\"chat\":${p.id},\"message_id\":${r.message}")
+        },
+        "pin" | "unpin" => {
+            let p = c.resolve(r.target, tmo)?
+            mt_pin(mut c, p, r.message, op == "unpin", r.silent, tmo)?
+            (action, "\"chat\":${p.id},\"message_id\":${r.message}")
+        },
+        "read" => {
+            let p = c.resolve(r.target, tmo)?
+            let mid = r.message
+            if mid == 0i32 {
+                let (_, hist) = mt_messages(mut c, p, "", "", .None, 0i32, 0i32, 0i32, 0i32, 0i32, 1i32, tmo)?
+                if !hist.is_empty() { mid = hist[0].i32("id") }
+            }
+            if mid > 0i32 { mt_read_history(mut c, p, mid, tmo)? }
+            (action, "\"chat\":${p.id},\"message_id\":$mid")
+        },
+        "unread" => {
+            let p = c.resolve(r.target, tmo)?
+            mt_mark_unread(mut c, p, tmo)?
+            (action, "\"chat\":${p.id}")
+        },
+        "mute" | "unmute" => {
+            let p = c.resolve(r.target, tmo)?
+            mt_mute(mut c, p, op == "mute", tmo)?
+            (action, "\"chat\":${p.id}")
+        },
+        "archive" | "unarchive" => {
+            let p = c.resolve(r.target, tmo)?
+            mt_archive(mut c, p, op == "archive", tmo)?
+            (action, "\"chat\":${p.id}")
+        },
+        "chat join" | "leave" => {
+            let p = c.resolve(r.target, tmo)?
+            let mem = mt_join_leave(mut c, p, op == "chat join", tmo)?
+            (action, "\"chat\":${p.id},\"membership\":${std.json.encode(mem)}")
+        },
+        "check" | "join" => {
+            let inv_j = mt_invite_check_or_join(mut c, r.target, op == "join", tmo)?
+            (action, "\"invite\":$inv_j")
+        },
+        "download" => {
+            let p = c.resolve(r.target, tmo)?
+            let n = mt_download_to_file(mut c, p, r.message, r.output, 0, tmo)?
+            (action, "\"chat\":${p.id},\"message_id\":${r.message},\"bytes\":$n,\"file\":${std.json.encode(r.output)}")
+        },
+        "media photo" => {
+            let p = c.resolve(r.target, tmo)?
+            let sent = mt_send_photo(mut c, p, r.file, r.text, r.media_spoiler, r.reply_to, r.topic, r.silent, tmo)?
+            (action, "\"chat\":${p.id},\"sent\":$sent")
+        },
+        "media voice" => {
+            let p = c.resolve(r.target, tmo)?
+            let sent = mt_send_voice(mut c, p, r.file, r.text, r.reply_to, r.topic, r.silent, tmo)?
+            (action, "\"chat\":${p.id},\"sent\":$sent")
+        },
+        "media album" => {
+            let p = c.resolve(r.target, tmo)?
+            let all_paths: Vec<str> = [r.file.clone()]
+            for f in r.album_files { all_paths.push(f.clone()) }
+            let ids = mt_send_album(mut c, p, all_paths, r.text, r.media_spoiler, r.reply_to, r.topic, r.silent, tmo)?
+            let id_s: Vec<str> = []
+            for id in ids { id_s.push("$id") }
+            (action, "\"chat\":${p.id},\"sent_ids\":[${std.text.join(id_s, ",")}]")
+        },
+        "poll create" => {
+            let p = c.resolve(r.target, tmo)?
+            let sent = mt_poll_create(mut c, p, r.text, r.poll_answers, r.poll_multiple, r.poll_public, r.reply_to, r.topic, r.silent, tmo)?
+            (action, "\"chat\":${p.id},\"sent\":$sent")
+        },
+        "poll vote" => {
+            let p = c.resolve(r.target, tmo)?
+            mt_poll_vote(mut c, p, r.message, r.poll_choices, tmo)?
+            (action, "\"chat\":${p.id},\"message_id\":${r.message}")
+        },
+        "poll results" => {
+            let p = c.resolve(r.target, tmo)?
+            let pj = mt_poll_results(mut c, p, r.message, tmo)?
+            (action, "\"chat\":${p.id},\"message_id\":${r.message},\"poll\":$pj")
+        },
+        "poll stop" => {
+            let p = c.resolve(r.target, tmo)?
+            mt_poll_stop(mut c, p, r.message, tmo)?
+            (action, "\"chat\":${p.id},\"message_id\":${r.message}")
+        },
+        "scheduled list" => {
+            let p = c.resolve(r.target, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_GET_SCHEDULED_HISTORY)
+            write_input_peer(mut w, p)
+            w.i64(0)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            let items: Vec<str> = []
+            for m in res.objs("messages") {
+                if m.cid != CT_MESSAGE_EMPTY { items.push(tl_message_to_json(m, c)) }
+                if items.len().to_i32() >= r.limit { break }
+            }
+            (action, "\"chat\":${p.id},\"messages\":[${std.text.join(items, ",")}]")
+        },
+        "scheduled send-now" | "scheduled cancel" => {
+            let p = c.resolve(r.target, tmo)?
+            let w = TlWriter.new()
+            w.u32(if op == "scheduled send-now" { FN_MESSAGES_SEND_SCHEDULED_MESSAGES } else { FN_MESSAGES_DELETE_SCHEDULED_MESSAGES })
+            write_input_peer(mut w, p)
+            w.vec_hdr(1)
+            w.i32(r.message)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            if op == "scheduled send-now" {
+                let sent = extract_sent_msg_id(res, 0)
+                (action, "\"chat\":${p.id},\"scheduled_id\":${r.message},\"sent\":$sent")
+            } else {
+                (action, "\"chat\":${p.id},\"scheduled_id\":${r.message}")
+            }
+        },
+        "draft get" => {
+            let p = c.resolve(r.target, tmo)?
+            let dj = mt_draft_get(mut c, p, tmo)?
+            (action, "\"chat\":${p.id},\"draft\":$dj")
+        },
+        "draft set" | "draft clear" => {
+            let p = c.resolve(r.target, tmo)?
+            let txt = if op == "draft clear" { "" } else { r.text.clone() }
+            mt_draft_save(mut c, p, txt, r.format, r.reply_to, r.no_preview, tmo)?
+            (action, "\"chat\":${p.id}")
+        },
+        "bulk forward" | "bulk delete" => {
+            let p = c.resolve(r.target, tmo)?
+            let to_p = if op == "bulk forward" { c.resolve(r.to, tmo)? } else { p.clone() }
+            let ids: Vec<i32> = []
+            for part in r.messages.split(",") {
+                let id = (std.num.parse_i64(part) ?? 0).to_i32()
+                if id > 0i32 { ids.push(id) }
+            }
+            let items: Vec<str> = []
+            for id in ids {
+                if op == "bulk forward" {
+                    let sent = mt_forward(mut c, p, to_p, id, r.topic, r.silent, tmo)?
+                    items.push("{\"message_id\":$id,\"sent\":$sent,\"ok\":true}")
+                } else {
+                    mt_delete(mut c, p, id, r.revoke, tmo)?
+                    items.push("{\"message_id\":$id,\"ok\":true}")
+                }
+            }
+            let f = "\"chat\":${p.id}"
+            if op == "bulk forward" { f.push(",\"to\":${to_p.id}") }
+            f.push(",\"bulk\":[${std.text.join(items, ",")}]")
+            (action, move f)
+        },
+        "start" | "startgroup" | "send" | "press" => {
+            let bot = c.resolve(r.target, tmo)?
+            if bot.kind != "bot" { fail usage("expected a bot target") }
+            let chat = if r.group.is_empty() { bot.clone() } else { c.resolve(r.group, tmo)? }
+            if op == "start" {
+                let sent: i32 = if r.payload.is_empty() {
+                    mt_send_text(mut c, chat, "/start", "", 0i32, 0i32, false, false, 0i32, tmo)?
+                } else {
+                    let rid = random_i64()?
+                    let w = TlWriter.new()
+                    w.u32(FN_MESSAGES_START_BOT)
+                    write_input_user(mut w, bot)
+                    write_input_peer(mut w, chat)
+                    w.i64(rid)
+                    w.str(r.payload)
+                    let res = c.invoke(w.buf.view_of(), tmo)?
+                    extract_sent_msg_id(res, rid)
+                }
+                let f = "\"bot\":${bot.id},\"chat\":${chat.id},\"sent\":$sent"
+                if !r.no_wait {
+                    let rep = mt_wait_incoming(mut c, mut bus, chat, bot.id, r.topic, sent, r.expect, tmo)?
+                    f.push(",\"reply\":$rep")
+                }
+                (action, move f)
+            } else if op == "startgroup" {
+                // Add bot to group + optional start payload
+                let wa = TlWriter.new()
+                if chat.kind == "supergroup" {
+                    wa.u32(FN_CHANNELS_INVITE_TO_CHANNEL)
+                    write_input_channel(mut wa, chat)
+                    wa.vec_hdr(1)
+                    write_input_user(mut wa, bot)
+                } else {
+                    wa.u32(FN_MESSAGES_ADD_CHAT_USER)
+                    wa.i64(-chat.id)
+                    write_input_user(mut wa, bot)
+                    wa.i32(0i32)
+                }
+                let _ = try c.invoke(wa.buf.view_of(), tmo)
+                let f = "\"bot\":${bot.id},\"chat\":${chat.id},\"membership\":\"added\""
+                if !r.payload.is_empty() {
+                    let rid = random_i64()?
+                    let ws = TlWriter.new()
+                    ws.u32(FN_MESSAGES_START_BOT)
+                    write_input_user(mut ws, bot)
+                    write_input_peer(mut ws, chat)
+                    ws.i64(rid)
+                    ws.str(r.payload)
+                    let res = c.invoke(ws.buf.view_of(), tmo)?
+                    let sent = extract_sent_msg_id(res, rid)
+                    f.push(",\"sent\":$sent")
+                }
+                (action, move f)
+            } else if op == "send" {
+                let sent = mt_send_text(mut c, chat, r.text, "", 0i32, r.topic, false, false, 0i32, tmo)?
+                let f = "\"bot\":${bot.id},\"chat\":${chat.id},\"sent\":$sent"
+                if !r.no_wait {
+                    let rep = mt_wait_incoming(mut c, mut bus, chat, bot.id, r.topic, sent, r.expect, tmo)?
+                    f.push(",\"reply\":$rep")
+                }
+                (action, move f)
+            } else {
+                // press callback button
+                let m = mt_get_raw_msg(mut c, chat, r.message, tmo)?
+                let (_, cbs) = tl_buttons_json(m.obj("reply_markup"))
+                let data: Option<Vec<u8>> = .None
+                for (lbl, d) in cbs {
+                    if lbl == r.button { data = .Some(d.clone()); break }
+                }
+                let .Some(cb_data) = data else { fail operational("callback button \"${r.button}\" not found") }
+                let wp = TlWriter.new()
+                wp.u32(FN_MESSAGES_GET_BOT_CALLBACK_ANSWER)
+                wp.u32(1u32)
+                write_input_peer(mut wp, chat)
+                wp.i32(r.message)
+                wp.bytes(cb_data.view_of())
+                let ans = c.invoke(wp.buf.view_of(), tmo)?
+                let aj = "{\"text\":${std.json.encode(ans.str("message"))}"
+                if ans.bool("alert") { aj.push(",\"alert\":true") }
+                if !ans.str("url").is_empty() { aj.push(",\"url\":${std.json.encode(ans.str("url"))}") }
+                aj.push("}")
+                (action, "\"bot\":${bot.id},\"chat\":${chat.id},\"answer\":$aj")
+            }
+        },
+        "account show" => (action, "\"account\":${mt_account_show(mut c, tmo)?}"),
+        "account update" => {
+            let pj = mt_account_update(mut c, r.account_first_name, r.account_last_name, r.account_clear_last_name, r.about, r.account_clear_about, tmo)?
+            (action, "\"peer\":$pj")
+        },
+        "account username" => {
+            let pj = mt_account_username(mut c, if r.remove { "" } else { r.username }, tmo)?
+            (action, "\"peer\":$pj")
+        },
+        "account blocked" => (action, "\"peers\":${mt_account_blocked(mut c, r.offset, r.limit, tmo)?}"),
+        "account block" | "account unblock" => {
+            let u = c.resolve(r.target, tmo)?
+            let w = TlWriter.new()
+            w.u32(if op == "account block" { FN_CONTACTS_BLOCK } else { FN_CONTACTS_UNBLOCK })
+            w.u32(0u32)
+            write_input_peer(mut w, u)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"peer\":${u.to_json()}")
+        },
+        "privacy get" => {
+            let w = TlWriter.new()
+            w.u32(FN_ACCOUNT_GET_PRIVACY)
+            w.u32(privacy_key_cid(r.privacy_key)?)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"privacy\":${privacy_rules_json(r.privacy_key, res)}")
+        },
+        "privacy set" => {
+            let w = TlWriter.new()
+            w.u32(FN_ACCOUNT_SET_PRIVACY)
+            w.u32(privacy_key_cid(r.privacy_key)?)
+            w.vec_hdr(1)
+            let rule_cid = match r.privacy_rule {
+                "everyone" => CT_INPUT_PRIVACY_VALUE_ALLOW_ALL,
+                "contacts" => CT_INPUT_PRIVACY_VALUE_ALLOW_CONTACTS,
+                _ => CT_INPUT_PRIVACY_VALUE_DISALLOW_ALL
+            }
+            w.u32(rule_cid)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"privacy\":${privacy_rules_json(r.privacy_key, res)}")
+        },
+        "logout" => {
+            let _ = check_logout_files(c.dir, c.profile)?
+            let w = TlWriter.new()
+            w.u32(FN_AUTH_LOG_OUT)
+            let remote = "revoked"
+            let lr: Result<TlObj, Problem> = try c.invoke(w.buf.view_of(), tmo)
+            if lr is .Err(p) {
+                if is_stale_session_error(p) { remote = "already_unauthorized" } else { fail p }
+            }
+            clear_logout_files(c.dir, c.profile, c.account)?
+            c.shutdown_requested = true
+            (action, "\"logout\":{\"profile\":${std.json.encode(c.profile)},\"remote\":${std.json.encode(remote)},\"local_cleared\":true}")
+        },
+        "channel create" | "supergroup create" => {
+            let id = mt_channel_create(mut c, r.title, r.channel_about, op == "supergroup create", tmo)?
+            (action, "\"chat\":$id")
+        },
+        "channel inspect" => {
+            let p = c.resolve_channel(r.target, tmo)?
+            let dj = mt_channel_inspect(mut c, p, tmo)?
+            (action, "\"chat\":${p.id},\"channel\":$dj")
+        },
+        "channel title" => {
+            let p = c.resolve_channel(r.target, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_CHANNELS_EDIT_TITLE)
+            write_input_channel(mut w, p)
+            w.str(r.title)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${p.id}")
+        },
+        "channel about" => {
+            let p = c.resolve_channel(r.target, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_EDIT_CHAT_ABOUT)
+            write_input_peer(mut w, p)
+            w.str(if r.remove { "" } else { r.channel_about })
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${p.id}")
+        },
+        "channel username" => {
+            let p = c.resolve_channel(r.target, tmo)?
+            let uname = if r.remove { "" } else { r.channel_username.strip_prefix("@") ?? r.channel_username.clone() }
+            let w = TlWriter.new()
+            w.u32(FN_CHANNELS_UPDATE_USERNAME)
+            write_input_channel(mut w, p)
+            w.str(uname)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${p.id}")
+        },
+        "channel signatures" => {
+            let p = c.resolve_channel(r.target, tmo)?
+            let flags: u32 = if r.channel_signatures == "off" { 0u32 }
+                else if r.channel_signatures == "profiles" { 3u32 }
+                else { 1u32 }
+            let w = TlWriter.new()
+            w.u32(FN_CHANNELS_TOGGLE_SIGNATURES)
+            w.u32(flags)
+            write_input_channel(mut w, p)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${p.id}")
+        },
+        "channel stats" | "stats collect" | "stats serve" => {
+            let p = c.resolve_channel(r.target, tmo)?
+            let sj = mt_channel_stats(mut c, p, op != "channel stats", tmo)?
+            (action, "\"chat\":${p.id},\"stats\":$sj")
+        },
+        "stats posts" => {
+            let p = c.resolve_channel(r.target, tmo)?
+            let pj = mt_archive_posts_json(mut c, p, r.archive_content, r.before, r.archive_after, r.archive_ids, r.limit, tmo)?
+            (action, "\"chat\":${p.id},\"archive_page\":$pj")
+        },
+        "stats media" => {
+            let p = c.resolve_channel(r.target, tmo)?
+            let n = mt_download_to_file(mut c, p, r.message, r.output, r.archive_media_id, tmo)?
+            (action, "\"chat\":${p.id},\"bytes\":$n")
+        },
+        "stats part" => {
+            let p = c.resolve_channel(r.target, tmo)?
+            let m = mt_get_raw_msg(mut c, p, r.message, tmo)?
+            let (loc, dc_id, size, mid) = build_file_location(m)?
+            if mid != r.archive_media_id || size != r.archive_size { fail operational("media changed on post ${r.message}") }
+            let want = std.num.min(ARCHIVE_PART_SIZE, size - r.archive_offset)
+            let part = mt_download_range(mut c, loc.view_of(), dc_id, r.archive_offset, want, tmo)?
+            let b64 = std.enc.base64_str(part.view_of(), std.enc.Base64.Standard)
+            (action, "\"chat\":${p.id},\"archive_part\":${std.json.encode(b64)}")
+        },
+        "forum enable" | "forum disable" => {
+            let p = c.resolve(r.target, tmo)?
+            let en = op == "forum enable"
+            let w = TlWriter.new()
+            w.u32(FN_CHANNELS_TOGGLE_FORUM)
+            write_input_channel(mut w, p)
+            w.bool(en)
+            w.bool(false)
+            w.bool(false)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${p.id}")
+        },
+        "topics" => {
+            let p = c.resolve(r.target, tmo)?
+            let (ts, next) = mt_forum_topics(mut c, p, r.query, r.cursor, r.limit, tmo)?
+            let f = "\"chat\":${p.id},\"topics\":$ts"
+            if !next.is_empty() { f.push(",\"next_cursor\":${std.json.encode(next)}") }
+            (action, move f)
+        },
+        "topic create" => {
+            let p = c.resolve(r.target, tmo)?
+            let flags: u32 = 0u32
+            let color: i32 = 0i32
+            if !r.topic_color.is_empty() {
+                flags = flags | 1u32
+                let b = std.enc.hex_decode_vec(r.topic_color) catch { _ => [] }
+                if b.len() == 3 { color = ((b[0].to_u32() << 16u32) | (b[1].to_u32() << 8u32) | b[2].to_u32()).to_i32() }
+            }
+            let icon = decimal(r.topic_icon)
+            if icon > 0 { flags = flags | 8u32 }
+            let rid = random_i64()?
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_CREATE_FORUM_TOPIC)
+            w.u32(flags)
+            write_input_peer(mut w, p)
+            w.str(r.title)
+            if (flags & 1u32) != 0u32 { w.i32(color) }
+            if (flags & 8u32) != 0u32 { w.i64(icon) }
+            w.i64(rid)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            let tid = extract_sent_msg_id(res, rid)
+            (action, "\"chat\":${p.id},\"topic_id\":$tid")
+        },
+        "topic edit" | "topic close" | "topic reopen" | "topic hide" | "topic unhide" => {
+            let p = c.resolve(r.target, tmo)?
+            let flags: u32 = 0u32
+            if !r.title.is_empty() { flags = flags | 1u32 }
+            if !r.topic_icon.is_empty() { flags = flags | 2u32 }
+            if op is "topic close" | "topic reopen" { flags = flags | 4u32 }
+            if op is "topic hide" | "topic unhide" { flags = flags | 8u32 }
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_EDIT_FORUM_TOPIC)
+            w.u32(flags)
+            write_input_peer(mut w, p)
+            w.i32(r.topic)
+            if (flags & 1u32) != 0u32 { w.str(r.title) }
+            if (flags & 2u32) != 0u32 { w.i64(decimal(r.topic_icon)) }
+            if (flags & 4u32) != 0u32 { w.bool(op == "topic close") }
+            if (flags & 8u32) != 0u32 { w.bool(op == "topic hide") }
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${p.id},\"topic_id\":${r.topic}")
+        },
+        "topic pin" | "topic unpin" => {
+            let p = c.resolve(r.target, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_UPDATE_PINNED_FORUM_TOPIC)
+            write_input_peer(mut w, p)
+            w.i32(r.topic)
+            w.bool(op == "topic pin")
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${p.id},\"topic_id\":${r.topic}")
+        },
+        "topic delete" => {
+            let p = c.resolve(r.target, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_DELETE_TOPIC_HISTORY)
+            write_input_peer(mut w, p)
+            w.i32(r.topic)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${p.id},\"topic_id\":${r.topic}")
+        },
+        "group create" => {
+            let u = c.resolve(r.user, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_CREATE_CHAT)
+            w.u32(0u32)
+            w.vec_hdr(1)
+            write_input_user(mut w, u)
+            w.str(r.title)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            let upd = res.obj("updates")
+            c.ingest_entities(upd.objs("users"), upd.objs("chats"))
+            for ch in upd.objs("chats") {
+                if peer_from_chat(ch) is .Some(gp) {
+                    return (action, "\"chat\":${gp.id},\"peer\":${gp.to_json()},\"membership\":\"added\"")
+                }
+            }
+            (action, "\"membership\":\"added\"")
+        },
+        "group add" => {
+            let ch = c.resolve(r.target, tmo)?
+            let u = c.resolve(r.user, tmo)?
+            let w = TlWriter.new()
+            if ch.kind is "supergroup" | "channel" {
+                w.u32(FN_CHANNELS_INVITE_TO_CHANNEL)
+                write_input_channel(mut w, ch)
+                w.vec_hdr(1)
+                write_input_user(mut w, u)
+            } else {
+                w.u32(FN_MESSAGES_ADD_CHAT_USER)
+                w.i64(-ch.id)
+                write_input_user(mut w, u)
+                w.i32(0i32)
+            }
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${ch.id},\"membership\":\"added\"")
+        },
+        "members" | "group members" => {
+            let ch = c.resolve(r.target, tmo)?
+            if ch.kind is "supergroup" | "channel" {
+                let w = TlWriter.new()
+                w.u32(FN_CHANNELS_GET_PARTICIPANTS)
+                write_input_channel(mut w, ch)
+                if !r.query.is_empty() {
+                    w.u32(CT_CHANNEL_PARTICIPANTS_SEARCH)
+                    w.str(r.query)
+                } else {
+                    match r.group_filter {
+                        "admins" => w.u32(CT_CHANNEL_PARTICIPANTS_ADMINS),
+                        "bots" => w.u32(CT_CHANNEL_PARTICIPANTS_BOTS),
+                        "banned" => { w.u32(CT_CHANNEL_PARTICIPANTS_KICKED); w.str("") },
+                        "restricted" => { w.u32(CT_CHANNEL_PARTICIPANTS_BANNED); w.str("") },
+                        _ => w.u32(CT_CHANNEL_PARTICIPANTS_RECENT)
+                    }
+                }
+                w.i32(r.offset)
+                w.i32(r.limit)
+                w.i64(0)
+                let res = c.invoke(w.buf.view_of(), tmo)?
+                c.ingest_entities(res.objs("users"), res.objs("chats"))
+                let items: Vec<str> = []
+                if op == "members" {
+                    for u in res.objs("users") {
+                        if peer_from_user(u) is .Some(up) { items.push(up.to_json()) }
+                    }
+                    return (action, "\"chat\":${ch.id},\"peers\":[${std.text.join(items, ",")}]")
+                }
+                for pt in res.objs("participants") { items.push(participant_json(pt, c)) }
+                (action, "\"chat\":${ch.id},\"members\":[${std.text.join(items, ",")}]")
+            } else {
+                let w = TlWriter.new()
+                w.u32(FN_MESSAGES_GET_FULL_CHAT)
+                w.i64(-ch.id)
+                let res = c.invoke(w.buf.view_of(), tmo)?
+                c.ingest_entities(res.objs("users"), res.objs("chats"))
+                let items: Vec<str> = []
+                if op == "members" {
+                    for u in res.objs("users") {
+                        if peer_from_user(u) is .Some(up) { items.push(up.to_json()) }
+                    }
+                    return (action, "\"chat\":${ch.id},\"peers\":[${std.text.join(items, ",")}]")
+                }
+                for pt in res.obj("full_chat").obj("participants").objs("participants") {
+                    items.push(participant_json(pt, c))
+                }
+                (action, "\"chat\":${ch.id},\"members\":[${std.text.join(items, ",")}]")
+            }
+        },
+        "group member" => {
+            let ch = c.resolve(r.target, tmo)?
+            let u = c.resolve(r.user, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_CHANNELS_GET_PARTICIPANT)
+            write_input_channel(mut w, ch)
+            write_input_peer(mut w, u)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            c.ingest_entities(res.objs("users"), res.objs("chats"))
+            (action, "\"chat\":${ch.id},\"member\":${participant_json(res.obj("participant"), c)}")
+        },
+        "group remove" => {
+            let ch = c.resolve(r.target, tmo)?
+            if ch.kind != "group" { fail usage("removal requires a basic group") }
+            let u = c.resolve(r.user, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_DELETE_CHAT_USER)
+            w.u32(0u32)
+            w.i64(-ch.id)
+            write_input_user(mut w, u)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${ch.id},\"peer\":${u.to_json()}")
+        },
+        "group admin grant" | "group admin revoke" => {
+            let ch = c.resolve(r.target, tmo)?
+            let u = c.resolve(r.user, tmo)?
+            let w = TlWriter.new()
+            if ch.kind == "group" {
+                w.u32(FN_MESSAGES_EDIT_CHAT_ADMIN)
+                w.i64(-ch.id)
+                write_input_user(mut w, u)
+                w.bool(op == "group admin grant")
+            } else {
+                w.u32(FN_CHANNELS_EDIT_ADMIN)
+                w.u32(0u32)
+                write_input_channel(mut w, ch)
+                write_input_user(mut w, u)
+                w.u32(CT_CHAT_ADMIN_RIGHTS)
+                w.u32(if op == "group admin revoke" { 0u32 } else { admin_rights_mask(r.rights) })
+            }
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${ch.id},\"peer\":${u.to_json()}")
+        },
+        "group ban" | "group unban" | "group restrict" | "group unrestrict" => {
+            let ch = c.resolve(r.target, tmo)?
+            let u = c.resolve(r.user, tmo)?
+            let mask: u32 = if op is "group unban" | "group unrestrict" { 0u32 }
+                else { banned_rights_mask(r.rights, op == "group ban") }
+            let w = TlWriter.new()
+            w.u32(FN_CHANNELS_EDIT_BANNED)
+            write_input_channel(mut w, ch)
+            write_input_peer(mut w, u)
+            w.u32(CT_CHAT_BANNED_RIGHTS)
+            w.u32(mask)
+            w.i32(r.until)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            let f = "\"chat\":${ch.id},\"peer\":${u.to_json()}"
+            if r.until > 0i32 { f.push(",\"until\":${r.until}") }
+            (action, move f)
+        },
+        "invite list" => {
+            let ch = c.resolve(r.target, tmo)?
+            let flags: u32 = if r.invite_revoked { 8u32 } else { 0u32 }
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_GET_EXPORTED_CHAT_INVITES)
+            w.u32(flags)
+            write_input_peer(mut w, ch)
+            w.u32(CT_INPUT_USER_SELF)
+            w.i32(r.limit)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            let items: Vec<str> = []
+            for inv in res.objs("invites") { items.push(exported_invite_json(inv)) }
+            (action, "\"chat\":${ch.id},\"invite_links\":[${std.text.join(items, ",")}]")
+        },
+        "invite create" => {
+            let ch = c.resolve(r.target, tmo)?
+            let flags: u32 = 0u32
+            if r.until > 0i32 { flags = flags | 1u32 }
+            if r.invite_limit > 0i32 { flags = flags | 2u32 }
+            if r.invite_approval == "on" { flags = flags | 8u32 }
+            if !r.title.is_empty() { flags = flags | 16u32 }
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_EXPORT_CHAT_INVITE)
+            w.u32(flags)
+            write_input_peer(mut w, ch)
+            if r.until > 0i32 { w.i32(r.until) }
+            if r.invite_limit > 0i32 { w.i32(r.invite_limit) }
+            if !r.title.is_empty() { w.str(r.title) }
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${ch.id},\"invite_link\":${exported_invite_json(res)}")
+        },
+        "invite edit" | "invite revoke" => {
+            let ch = c.resolve(r.target, tmo)?
+            let flags: u32 = 0u32
+            if r.until > 0i32 { flags = flags | 1u32 }
+            if r.invite_limit > 0i32 { flags = flags | 2u32 }
+            if op == "invite revoke" { flags = flags | 4u32 }
+            if !r.invite_approval.is_empty() { flags = flags | 8u32 }
+            if !r.title.is_empty() { flags = flags | 16u32 }
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_EDIT_EXPORTED_CHAT_INVITE)
+            w.u32(flags)
+            write_input_peer(mut w, ch)
+            w.str(r.invite_link)
+            if r.until > 0i32 { w.i32(r.until) }
+            if r.invite_limit > 0i32 { w.i32(r.invite_limit) }
+            if !r.invite_approval.is_empty() { w.bool(r.invite_approval == "on") }
+            if !r.title.is_empty() { w.str(r.title) }
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            let replaced = res.cid == CT_MESSAGES_EXPORTED_CHAT_INVITE_REPLACED
+            let f = "\"chat\":${ch.id}"
+            if replaced { f.push(",\"replaced\":true") }
+            if op == "invite edit" { f.push(",\"invite_link\":${exported_invite_json(res.obj("invite"))}") }
+            (action, move f)
+        },
+        "invite requests" => {
+            let ch = c.resolve(r.target, tmo)?
+            let flags: u32 = 1u32 // requested = true
+            if !r.invite_link.is_empty() { flags = flags | 2u32 }
+            if !r.query.is_empty() { flags = flags | 4u32 }
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_GET_CHAT_INVITE_IMPORTERS)
+            w.u32(flags)
+            write_input_peer(mut w, ch)
+            if !r.invite_link.is_empty() { w.str(r.invite_link) }
+            if !r.query.is_empty() { w.str(r.query) }
+            w.i32(0i32)
+            w.u32(CT_INPUT_USER_EMPTY)
+            w.i32(r.limit)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            c.ingest_entities(res.objs("users"), [])
+            let items: Vec<str> = []
+            for imp in res.objs("importers") {
+                let uid = imp.i64("user_id")
+                let p_opt: Option<PeerInfo> = try c.peers.get(uid)
+                let up = p_opt ?? PeerInfo { id: uid, kind: "user" }
+                items.push("{\"peer\":${up.to_json()},\"date\":${imp.i32("date")}}")
+            }
+            (action, "\"chat\":${ch.id},\"join_requests\":[${std.text.join(items, ",")}]")
+        },
+        "invite approve" | "invite decline" => {
+            let ch = c.resolve(r.target, tmo)?
+            let u = c.resolve(r.user, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_HIDE_CHAT_JOIN_REQUEST)
+            w.u32(if op == "invite approve" { 1u32 } else { 0u32 })
+            write_input_peer(mut w, ch)
+            write_input_user(mut w, u)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${ch.id},\"peer\":${u.to_json()}")
+        },
+        "folder list" => {
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_GET_DIALOG_FILTERS)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            let items: Vec<str> = []
+            for f in res.objs("filters") {
+                if f.cid is CT_DIALOG_FILTER | CT_DIALOG_FILTER_CHATLIST {
+                    items.push(folder_json(f))
+                }
+            }
+            (action, "\"folders\":[${std.text.join(items, ",")}]")
+        },
+        "folder create" | "folder update" => {
+            // Fetch current filters to find free ID or preserve existing filter settings
+            let wg = TlWriter.new()
+            wg.u32(FN_MESSAGES_GET_DIALOG_FILTERS)
+            let cur = c.invoke(wg.buf.view_of(), tmo)?
+            let fid = r.folder
+            let fflags: u32 = 0u32
+            let title = r.title.clone()
+            let emoticon = ""
+            let has_emoticon = false
+            let color: i32 = 0i32
+            let has_color = false
+            let pinned_raw: Vec<TlObj> = []
+            let inc_raw: Vec<TlObj> = []
+            let exc_raw: Vec<TlObj> = []
+            if op == "folder create" {
+                let used: Vec<i32> = []
+                for f in cur.objs("filters") { used.push(f.i32("id")) }
+                fid = 2i32
+                while used.contains(fid) { fid += 1i32 }
+            } else {
+                let found = false
+                for f in cur.objs("filters") {
+                    if f.i32("id") != fid { continue }
+                    if f.cid == CT_DIALOG_FILTER_CHATLIST { fail operational("shared chatlist folders cannot be edited here") }
+                    if f.cid != CT_DIALOG_FILTER { continue }
+                    found = true
+                    if f.bool("contacts") { fflags = fflags | 1u32 }
+                    if f.bool("non_contacts") { fflags = fflags | 2u32 }
+                    if f.bool("groups") { fflags = fflags | 4u32 }
+                    if f.bool("broadcasts") { fflags = fflags | 8u32 }
+                    if f.bool("bots") { fflags = fflags | 16u32 }
+                    if f.bool("exclude_muted") { fflags = fflags | 2048u32 }
+                    if f.bool("exclude_read") { fflags = fflags | 4096u32 }
+                    if f.bool("exclude_archived") { fflags = fflags | 8192u32 }
+                    if f.bool("title_noanimate") { fflags = fflags | (1u32 << 28u32) }
+                    if title.is_empty() { title = f.obj("title").str("text") }
+                    if f.has("emoticon") {
+                        has_emoticon = true
+                        emoticon = f.str("emoticon")
+                        fflags = fflags | (1u32 << 25u32)
+                    }
+                    if f.has("color") {
+                        has_color = true
+                        color = f.i32("color")
+                        fflags = fflags | (1u32 << 27u32)
+                    }
+                    pinned_raw = f.objs("pinned_peers")
+                    inc_raw = f.objs("include_peers")
+                    exc_raw = f.objs("exclude_peers")
+                    break
+                }
+                if !found { fail operational("folder $fid not found") }
+            }
+            if !r.folder_types.is_empty() {
+                fflags = fflags & (0xffff_ffffu32 ^ (1u32 | 2u32 | 4u32 | 8u32 | 16u32))
+                for t in r.folder_types.split(",") {
+                    match t {
+                        "contacts" => fflags = fflags | 1u32,
+                        "non-contacts" => fflags = fflags | 2u32,
+                        "groups" => fflags = fflags | 4u32,
+                        "channels" => fflags = fflags | 8u32,
+                        "bots" => fflags = fflags | 16u32,
+                        _ => ()
+                    }
+                }
+            }
+            if !r.folder_skip.is_empty() {
+                fflags = fflags & (0xffff_ffffu32 ^ (2048u32 | 4096u32 | 8192u32))
+                for s in r.folder_skip.split(",") {
+                    match s {
+                        "muted" => fflags = fflags | 2048u32,
+                        "read" => fflags = fflags | 4096u32,
+                        "archived" => fflags = fflags | 8192u32,
+                        _ => ()
+                    }
+                }
+            }
+            // Resolve additions and removals
+            let rem_ids: Vec<i64> = []
+            if !r.folder_remove.is_empty() {
+                for item in r.folder_remove.split(",") { rem_ids.push(c.resolve(item, tmo)?.id) }
+            }
+            let add_inc: Vec<PeerInfo> = []
+            if !r.folder_include.is_empty() {
+                for item in r.folder_include.split(",") { add_inc.push(c.resolve(item, tmo)?) }
+            }
+            let add_exc: Vec<PeerInfo> = []
+            if !r.folder_exclude.is_empty() {
+                for item in r.folder_exclude.split(",") { add_exc.push(c.resolve(item, tmo)?) }
+            }
+            // Encode InputPeer list keeping surviving raw InputPeers + resolved additions
+            let self_id: i64 = match c.self_peer { .Some(sp) => sp.id, .None => 0 }
+            let pin_bytes: Vec<Vec<u8>> = []
+            for o in pinned_raw {
+                let (pid, raw) = encode_raw_input_peer(o, self_id)
+                if !raw.is_empty() && !rem_ids.contains(pid) { pin_bytes.push(move raw) }
+            }
+            let inc_ids: Vec<i64> = []
+            let inc_bytes: Vec<Vec<u8>> = []
+            for o in inc_raw {
+                let (pid, raw) = encode_raw_input_peer(o, self_id)
+                if !raw.is_empty() && !rem_ids.contains(pid) && !inc_ids.contains(pid) {
+                    inc_ids.push(pid); inc_bytes.push(move raw)
+                }
+            }
+            for ip in add_inc {
+                if !inc_ids.contains(ip.id) {
+                    let tw = TlWriter.new(); write_input_peer(mut tw, ip)
+                    inc_ids.push(ip.id); inc_bytes.push(move tw.buf)
+                }
+            }
+            let exc_ids: Vec<i64> = []
+            let exc_bytes: Vec<Vec<u8>> = []
+            for o in exc_raw {
+                let (pid, raw) = encode_raw_input_peer(o, self_id)
+                if !raw.is_empty() && !rem_ids.contains(pid) && !exc_ids.contains(pid) {
+                    exc_ids.push(pid); exc_bytes.push(move raw)
+                }
+            }
+            for ep in add_exc {
+                if !exc_ids.contains(ep.id) {
+                    let tw = TlWriter.new(); write_input_peer(mut tw, ep)
+                    exc_ids.push(ep.id); exc_bytes.push(move tw.buf)
+                }
+            }
+            if title.is_empty() { title = "Folder $fid" }
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_UPDATE_DIALOG_FILTER)
+            w.u32(1u32)
+            w.i32(fid)
+            w.u32(CT_DIALOG_FILTER)
+            w.u32(fflags)
+            w.i32(fid)
+            w.u32(CT_TEXT_WITH_ENTITIES)
+            w.str(title)
+            w.vec_hdr(0)
+            if has_emoticon { w.str(emoticon) }
+            if has_color { w.i32(color) }
+            w.vec_hdr(pin_bytes.len())
+            for pb in pin_bytes { w.raw(pb.view_of()) }
+            w.vec_hdr(inc_bytes.len())
+            for ib in inc_bytes { w.raw(ib.view_of()) }
+            w.vec_hdr(exc_bytes.len())
+            for eb in exc_bytes { w.raw(eb.view_of()) }
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"folder\":{\"id\":$fid,\"title\":${std.json.encode(title)}}")
+        },
+        "folder delete" => {
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_UPDATE_DIALOG_FILTER)
+            w.u32(0u32)
+            w.i32(r.folder)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"folder\":{\"id\":${r.folder},\"title\":\"\"}")
+        },
+        "chat pin" | "chat unpin" => {
+            let p = c.resolve(r.target, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_TOGGLE_DIALOG_PIN)
+            w.u32(if op == "chat pin" { 1u32 } else { 0u32 })
+            w.u32(CT_INPUT_DIALOG_PEER)
+            write_input_peer(mut w, p)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${p.id}")
+        },
+        "story list" | "story pinned" | "story archive" => {
+            let p = c.resolve(if r.target.is_empty() { "me" } else { r.target }, tmo)?
+            let w = TlWriter.new()
+            if op == "story list" {
+                w.u32(FN_STORIES_GET_PEER_STORIES)
+                write_input_peer(mut w, p)
+            } else {
+                w.u32(if op == "story pinned" { FN_STORIES_GET_PINNED_STORIES } else { FN_STORIES_GET_STORIES_ARCHIVE })
+                write_input_peer(mut w, p)
+                w.i32(decimal(r.cursor).to_i32())
+                w.i32(r.limit)
+            }
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            let list = if op == "story list" { res.obj("stories").objs("stories") } else { res.objs("stories") }
+            let items: Vec<str> = []
+            for st in list {
+                if st.cid is CT_STORY_ITEM | CT_STORY_ITEM_SKIPPED { items.push(story_json(st)) }
+            }
+            (action, "\"chat\":${p.id},\"stories\":[${std.text.join(items, ",")}]")
+        },
+        "story get" => {
+            let p = c.resolve(r.target, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_STORIES_GET_STORIES_BY_ID)
+            write_input_peer(mut w, p)
+            w.vec_hdr(1)
+            w.i32(r.story_id)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            for st in res.objs("stories") {
+                if st.i32("id") == r.story_id {
+                    return (action, "\"chat\":${p.id},\"story\":${story_json(st)}")
+                }
+            }
+            fail operational("story ${r.story_id} not found")
+        },
+        "story read" => {
+            let p = c.resolve(r.target, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_STORIES_READ_STORIES)
+            write_input_peer(mut w, p)
+            w.i32(r.story_id)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${p.id},\"story_id\":${r.story_id}")
+        },
+        "story hide" | "story unhide" => {
+            let p = c.resolve(r.target, tmo)?
+            let w = TlWriter.new()
+            w.u32(FN_STORIES_TOGGLE_PEER_STORIES_HIDDEN)
+            write_input_peer(mut w, p)
+            w.bool(op == "story hide")
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"chat\":${p.id}")
+        },
+        "story delete" => {
+            let w = TlWriter.new()
+            w.u32(FN_STORIES_DELETE_STORIES)
+            w.u32(CT_INPUT_PEER_SELF)
+            w.vec_hdr(1)
+            w.i32(r.story_id)
+            let _ = c.invoke(w.buf.view_of(), tmo)?
+            (action, "\"story_id\":${r.story_id}")
+        },
+        "call history" => {
+            let w = TlWriter.new()
+            w.u32(FN_MESSAGES_SEARCH)
+            w.u32(0u32)
+            w.u32(CT_INPUT_PEER_EMPTY)
+            w.str("")
+            w.u32(CT_INPUT_MESSAGES_FILTER_PHONE_CALLS)
+            w.u32(if r.call_missed { 1u32 } else { 0u32 })
+            w.i32(0i32)
+            w.i32(0i32)
+            w.i32(r.before)
+            w.i32(0i32)
+            w.i32(r.limit)
+            w.i32(0i32)
+            w.i32(0i32)
+            w.i64(0)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            c.ingest_entities(res.objs("users"), res.objs("chats"))
+            let items: Vec<str> = []
+            for m in res.objs("messages") {
+                if m.cid != CT_MESSAGE_SERVICE { continue }
+                let act = m.obj("action")
+                if act.cid != CT_MESSAGE_ACTION_PHONE_CALL { continue }
+                let rsn = match act.obj("reason").cid {
+                    CT_PHONE_CALL_DISCARD_REASON_MISSED => "missed",
+                    CT_PHONE_CALL_DISCARD_REASON_BUSY => "busy",
+                    CT_PHONE_CALL_DISCARD_REASON_DISCONNECT => "disconnect",
+                    CT_PHONE_CALL_DISCARD_REASON_HANGUP => "hangup",
+                    CT_PHONE_CALL_DISCARD_REASON_MIGRATE_CONFERENCE_CALL => "migrate",
+                    _ => ""
+                }
+                if r.call_missed && rsn != "missed" { continue }
+                let cid = tl_peer_id(m.obj("peer_id"))
+                let s = "{\"message_id\":${m.i32("id")},\"chat\":$cid,\"date\":${m.i32("date")},\"out\":${m.bool("out")},\"video\":${act.bool("video")}"
+                if act.i32("duration") > 0i32 { s.push(",\"duration\":${act.i32("duration")}") }
+                if !rsn.is_empty() { s.push(",\"reason\":${std.json.encode(rsn)}") }
+                s.push("}")
+                items.push(move s)
+            }
+            (action, "\"calls\":[${std.text.join(items, ",")}]")
+        },
+        "call info" | "call participants" | "call subscribe" | "call unsubscribe" => {
+            let ch = c.resolve(r.target, tmo)?
+            let wf = TlWriter.new()
+            if ch.kind is "supergroup" | "channel" {
+                wf.u32(FN_CHANNELS_GET_FULL_CHANNEL)
+                write_input_channel(mut wf, ch)
+            } else {
+                wf.u32(FN_MESSAGES_GET_FULL_CHAT)
+                wf.i64(-ch.id)
+            }
+            let fres = c.invoke(wf.buf.view_of(), tmo)?
+            let call = fres.obj("full_chat").obj("call")
+            let call_id = call.i64("id")
+            let call_hash = call.i64("access_hash")
+            if call_id == 0 { fail operational("no active group call in this chat") }
+            if op == "call info" {
+                let wg = TlWriter.new()
+                wg.u32(FN_PHONE_GET_GROUP_CALL)
+                wg.u32(CT_INPUT_GROUP_CALL)
+                wg.i64(call_id)
+                wg.i64(call_hash)
+                wg.i32(0i32)
+                let gres = c.invoke(wg.buf.view_of(), tmo)?
+                let gc = gres.obj("call")
+                let gj = "{\"id\":\"$call_id\",\"title\":${std.json.encode(gc.str("title"))},\"participants\":${gc.i32("participants_count")},\"subscribed\":${gc.bool("schedule_start_subscribed")},\"join_muted\":${gc.bool("join_muted")}}"
+                (action, "\"chat\":${ch.id},\"group_call\":$gj")
+            } else if op == "call participants" {
+                let wp = TlWriter.new()
+                wp.u32(FN_PHONE_GET_GROUP_PARTICIPANTS)
+                wp.u32(CT_INPUT_GROUP_CALL)
+                wp.i64(call_id)
+                wp.i64(call_hash)
+                wp.vec_hdr(0)
+                wp.vec_hdr(0)
+                wp.str(r.cursor)
+                wp.i32(r.limit)
+                let pres = c.invoke(wp.buf.view_of(), tmo)?
+                c.ingest_entities(pres.objs("users"), pres.objs("chats"))
+                let items: Vec<str> = []
+                for pt in pres.objs("participants") {
+                    let pid = tl_peer_id(pt.obj("peer"))
+                    let nm = c.peer_name(pid)
+                    let s = "{\"peer\":$pid"
+                    if !nm.is_empty() { s.push(",\"name\":${std.json.encode(nm)}") }
+                    s.push(",\"date\":${pt.i32("date")},\"muted\":${pt.bool("muted")}")
+                    if pt.bool("self") { s.push(",\"self\":true") }
+                    if pt.has("video") { s.push(",\"video\":true") }
+                    s.push("}")
+                    items.push(move s)
+                }
+                let next = pres.str("next_offset")
+                let f = "\"chat\":${ch.id},\"call_id\":\"$call_id\",\"call_participants\":[${std.text.join(items, ",")}]"
+                if !next.is_empty() { f.push(",\"next_cursor\":${std.json.encode(next)}") }
+                (action, move f)
+            } else {
+                let ws = TlWriter.new()
+                ws.u32(FN_PHONE_TOGGLE_GROUP_CALL_START_SUBSCRIPTION)
+                ws.u32(CT_INPUT_GROUP_CALL)
+                ws.i64(call_id)
+                ws.i64(call_hash)
+                ws.bool(op == "call subscribe")
+                let _ = c.invoke(ws.buf.view_of(), tmo)?
+                (action, "\"chat\":${ch.id},\"call_id\":\"$call_id\"")
+            }
+        },
+        "stars balance" => {
+            let w = TlWriter.new()
+            w.u32(FN_PAYMENTS_GET_STARS_STATUS)
+            w.u32(0u32)
+            w.u32(CT_INPUT_PEER_SELF)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            let bal = res.obj("balance")
+            (action, "\"balance\":{\"units\":\"${bal.i64("amount")}\",\"nanos\":${bal.i32("nanos")}}")
+        },
+        "stars history" => {
+            let flags: u32 = 0u32
+            if r.stars_direction == "inbound" { flags = flags | 1u32 }
+            if r.stars_direction == "outbound" { flags = flags | 2u32 }
+            let w = TlWriter.new()
+            w.u32(FN_PAYMENTS_GET_STARS_TRANSACTIONS)
+            w.u32(flags)
+            w.u32(CT_INPUT_PEER_SELF)
+            w.str(r.cursor)
+            w.i32(r.limit)
+            let res = c.invoke(w.buf.view_of(), tmo)?
+            let items: Vec<str> = []
+            for tx in res.objs("history") {
+                let amt = tx.obj("amount")
+                let s = "{\"id\":${std.json.encode(tx.str("id"))},\"date\":${tx.i32("date")},\"amount\":{\"units\":\"${amt.i64("amount")}\",\"nanos\":${amt.i32("nanos")}},\"counterparty\":\"telegram\""
+                if tx.bool("refund") { s.push(",\"refund\":true") }
+                if tx.bool("pending") { s.push(",\"pending\":true") }
+                if tx.bool("failed") { s.push(",\"failed\":true") }
+                if tx.bool("gift") { s.push(",\"gift\":true") }
+                if tx.bool("reaction") { s.push(",\"reaction\":true") }
+                s.push("}")
+                items.push(move s)
+            }
+            let next = res.str("next_offset")
+            let f = "\"transactions\":[${std.text.join(items, ",")}]"
+            if !next.is_empty() { f.push(",\"next_cursor\":${std.json.encode(next)}") }
+            (action, move f)
+        },
+        "secret requests" => {
+            let list = bus.recent_secret_requests(r.limit.to_u64())
+            let items: Vec<str> = []
+            for sr in list {
+                items.push("{\"id\":${sr.id},\"from\":${sr.from},\"date\":${sr.date}}")
+            }
+            (action, "\"secret_requests\":[${std.text.join(items, ",")}]")
+        },
+        _ => fail operational("unknown command")
+    }
+}
+
+priv fn execute_v3(r: WireReq, mut c: MtClient, mut bus: EventBus) -> str
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Net, Posix } {
+    let t0 = std.sys.Clock.now()
+    let res: Result<(str, str), Problem> = try execute_v3_inner(r, mut c, mut bus)
+    let ms = (std.sys.Clock.now() - t0) / 1_000_000
+    match res {
+        .Ok((act, fields)) => ok_json(act, fields, ms),
+        .Err(p) => {
+            let (msg, wait) = format_rpc_error_safe(p)
+            err_json(msg, wait, ms)
+        }
+    }
+}

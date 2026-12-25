@@ -1,0 +1,405 @@
+namespace clit
+
+// Telegram HTML & Markdown rich-text parser producing UTF-16 offset MessageEntity lists.
+// Matches internal/mt/messagingtext/messaging.go validation and security rules.
+
+pub struct MsgEntity {
+    cid: u32
+    offset: i32
+    length: i32
+    extra: str = "" // url for textUrl, language for pre
+}
+
+priv fn utf16_len(s: str) -> i32 {
+    let n: i32 = 0i32
+    for c in s.chars() {
+        if c >= 0x10000 { n += 2i32 } else { n += 1i32 }
+    }
+    n
+}
+
+priv fn valid_http_url(raw: str) -> bool {
+    let rest = if raw.starts_with("https://") {
+        raw[8..raw.len()].clone()
+    } else if raw.starts_with("http://") {
+        raw[7..raw.len()].clone()
+    } else {
+        return false
+    }
+    if rest.is_empty() || controls(raw) || raw.contains(" ") { return false }
+    let slash = rest.find("/") ?? rest.len()
+    let q = rest.find("?") ?? rest.len()
+    let h = rest.find("#") ?? rest.len()
+    let end = std.num.min(slash, std.num.min(q, h))
+    let authority = rest[0..end].clone()
+    if authority.is_empty() || authority.contains("@") { return false }
+    // Hostname (strip optional :port, handle IPv6 [...])
+    let host = if authority.starts_with("[") {
+        let close = authority.find("]") ?? return false
+        authority[1..close].clone()
+    } else {
+        let colon = authority.find(":") ?? authority.len()
+        authority[0..colon].clone()
+    }
+    !host.is_empty()
+}
+
+priv fn u32_to_utf8_str(cp: u32) -> Option<str> {
+    if cp == 0u32 || cp > 0x10ffffu32 || (cp >= 0xd800u32 && cp <= 0xdfffu32) { return .None }
+    let b: Vec<u8> = []
+    if cp < 0x80u32 {
+        b.push(cp.to_u8())
+    } else if cp < 0x800u32 {
+        b.push((0xc0u32 | (cp >> 6u32)).to_u8())
+        b.push((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        b.push((0xe0u32 | (cp >> 12u32)).to_u8())
+        b.push((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
+        b.push((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else {
+        b.push((0xf0u32 | (cp >> 18u32)).to_u8())
+        b.push((0x80u32 | ((cp >> 12u32) & 0x3fu32)).to_u8())
+        b.push((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
+        b.push((0x80u32 | (cp & 0x3fu32)).to_u8())
+    }
+    let s = b.view_of().to_str() catch { _ => return .None }
+    .Some(move s)
+}
+
+priv fn decode_xml_entity(ent: str) -> Option<str> {
+    match ent {
+        "lt" => .Some("<"),
+        "gt" => .Some(">"),
+        "amp" => .Some("&"),
+        "quot" => .Some("\""),
+        "apos" => .Some("'"),
+        _ => {
+            if ent.starts_with("#x") || ent.starts_with("#X") {
+                let hex = ent[2..ent.len()].clone()
+                if hex.is_empty() || hex.len() > 6 { return .None }
+                let val: u32 = 0u32
+                for i in 0..hex.len() {
+                    let .Some(nib) = std.enc.hex_nibble(hex.byte(i)) else { return .None }
+                    val = (val << 4u32) | nib.to_u32()
+                }
+                u32_to_utf8_str(val)
+            } else if ent.starts_with("#") {
+                let dec = ent[1..ent.len()].clone()
+                if dec.is_empty() || dec.len() > 7 || !digits_only(dec) { return .None }
+                let val = (std.num.parse_u64(dec) ?? 0).to_u32()
+                u32_to_utf8_str(val)
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+priv fn unescape_xml(raw: str) -> str fails { Problem } {
+    let out = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw.byte(i) == '&' {
+            let semi = raw.find_from(";", i + 1) ?? fail usage("invalid or unsupported HTML, check tags, attributes and escaping")
+            let ent = raw[i + 1..semi].clone()
+            let .Some(dec) = decode_xml_entity(ent) else {
+                fail usage("invalid or unsupported HTML, check tags, attributes and escaping")
+            }
+            out.push(dec)
+            i = semi + 1
+        } else {
+            let next = raw.find_from("&", i) ?? raw.len()
+            out.push(raw[i..next])
+            i = next
+        }
+    }
+    out
+}
+
+priv struct OpenTag {
+    name: str
+    cid: u32
+    offset: i32
+    extra: str
+}
+
+priv fn html_tag_cid(tag: str) -> u32 {
+    match tag {
+        "b" | "strong" => CT_MESSAGE_ENTITY_BOLD,
+        "i" | "em" => CT_MESSAGE_ENTITY_ITALIC,
+        "u" | "ins" => CT_MESSAGE_ENTITY_UNDERLINE,
+        "s" | "strike" | "del" => CT_MESSAGE_ENTITY_STRIKE,
+        "tg-spoiler" => CT_MESSAGE_ENTITY_SPOILER,
+        "blockquote" => CT_MESSAGE_ENTITY_BLOCKQUOTE,
+        "code" => CT_MESSAGE_ENTITY_CODE,
+        "pre" => CT_MESSAGE_ENTITY_PRE,
+        "a" => CT_MESSAGE_ENTITY_TEXT_URL,
+        _ => 0u32
+    }
+}
+
+priv fn parse_html(source: str) -> (str, Vec<MsgEntity>) fails { Problem } {
+    let html_err = "invalid or unsupported HTML, check tags, attributes and escaping"
+    if source.contains("<!") { fail usage(html_err) }
+    let out = ""
+    let utf16_pos: i32 = 0i32
+    let stack: Vec<OpenTag> = []
+    let entities: Vec<MsgEntity> = []
+    let i: u64 = 0
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == '<' {
+            let close = source.find_from(">", i + 1) ?? fail usage(html_err)
+            let inner = source[i + 1..close].clone()
+            if inner.is_empty() || inner.starts_with("?") || inner.ends_with("/") {
+                fail usage(html_err)
+            }
+            if inner.starts_with("/") {
+                let tag = inner[1..inner.len()].trim()
+                if stack.is_empty() { fail usage(html_err) }
+                let top = stack[stack.len() - 1].clone()
+                if top.name != tag { fail usage(html_err) }
+                stack.truncate(stack.len() - 1)
+                let len = utf16_pos - top.offset
+                if top.name == "a" && len <= 0i32 {
+                    fail usage("invalid or unsupported HTML link, check the URL and label")
+                }
+                if len > 0i32 {
+                    entities.push(MsgEntity { cid: top.cid, offset: top.offset, length: len, extra: move top.extra })
+                }
+            } else {
+                // Split tag name and optional attribute
+                let sp: u64 = 0
+                while sp < inner.len() && inner.byte(sp) != ' ' && inner.byte(sp) != '\t' && inner.byte(sp) != '\n' && inner.byte(sp) != '\r' {
+                    sp += 1
+                }
+                let tag = inner[0..sp].clone()
+                let rest = inner[sp..inner.len()].trim()
+                let cid = html_tag_cid(tag)
+                if cid == 0u32 { fail usage(html_err) }
+                let extra = ""
+                if tag == "a" {
+                    if !rest.starts_with("href=") { fail usage(html_err) }
+                    let v = rest[5..rest.len()].clone()
+                    if v.len() < 2 { fail usage(html_err) }
+                    let q = v.byte(0)
+                    if (q != '"' && q != '\'') || v.byte(v.len() - 1) != q { fail usage(html_err) }
+                    let raw_href = v[1..v.len() - 1].clone()
+                    if raw_href.contains(if q == '"' { "\"" } else { "'" }) { fail usage(html_err) }
+                    let href = unescape_xml(raw_href)?
+                    if !valid_http_url(href) { fail usage(html_err) }
+                    extra = move href
+                } else if !rest.is_empty() {
+                    fail usage(html_err)
+                }
+                stack.push(OpenTag { name: move tag, cid, offset: utf16_pos, extra: move extra })
+            }
+            i = close + 1
+        } else {
+            let next = source.find_from("<", i) ?? source.len()
+            let chunk = unescape_xml(source[i..next].clone())?
+            utf16_pos += utf16_len(chunk)
+            out.push(chunk)
+            i = next
+        }
+    }
+    if !stack.is_empty() { fail usage(html_err) }
+    (move out, move entities)
+}
+
+priv fn parse_markdown(source: str) -> (str, Vec<MsgEntity>) fails { Problem } {
+    let out = ""
+    let utf16_pos: i32 = 0i32
+    let entities: Vec<MsgEntity> = []
+    let i: u64 = 0
+    while i < source.len() {
+        // Fenced code block: ```lang\n...\n```
+        if i + 3 <= source.len() && source[i..i + 3] == "```" {
+            let nl = source.find_from("\n", i + 3) ?? source.len()
+            let lang = source[i + 3..nl].trim()
+            let body_start = if nl < source.len() { nl + 1 } else { i + 3 }
+            let end_opt: Option<u64> = try source.find_from("```", body_start)
+            if end_opt is .Some(end_idx) {
+                let code = source[body_start..end_idx].clone()
+                if code.ends_with("\n") { code = code[0..code.len() - 1].clone() }
+                let len = utf16_len(code)
+                if len > 0i32 {
+                    entities.push(MsgEntity { cid: CT_MESSAGE_ENTITY_PRE, offset: utf16_pos, length: len, extra: move lang })
+                    out.push(code)
+                    utf16_pos += len
+                }
+                i = end_idx + 3
+                continue
+            }
+        }
+        // Inline code: `...`
+        if source.byte(i) == '`' {
+            let end_opt: Option<u64> = try source.find_from("`", i + 1)
+            if end_opt is .Some(end_idx) {
+                let code = source[i + 1..end_idx].clone()
+                let len = utf16_len(code)
+                if len > 0i32 {
+                    entities.push(MsgEntity { cid: CT_MESSAGE_ENTITY_CODE, offset: utf16_pos, length: len })
+                    out.push(code)
+                    utf16_pos += len
+                }
+                i = end_idx + 1
+                continue
+            }
+        }
+        // Link: [label](url)
+        if source.byte(i) == '[' {
+            let rb_opt: Option<u64> = try source.find_from("](", i + 1)
+            if rb_opt is .Some(rb) {
+                let rp_opt: Option<u64> = try source.find_from(")", rb + 2)
+                if rp_opt is .Some(rp) {
+                    let label = source[i + 1..rb].clone()
+                    let url = source[rb + 2..rp].trim()
+                    if url.starts_with("tg://") {
+                        fail usage("special Telegram links are unsupported in formatted messages")
+                    }
+                    if !valid_http_url(url) {
+                        fail usage("formatted links require an absolute HTTP or HTTPS URL without credentials")
+                    }
+                    let len = utf16_len(label)
+                    if len > 0i32 {
+                        entities.push(MsgEntity { cid: CT_MESSAGE_ENTITY_TEXT_URL, offset: utf16_pos, length: len, extra: move url })
+                        out.push(label)
+                        utf16_pos += len
+                    }
+                    i = rp + 1
+                    continue
+                }
+            }
+        }
+        // Paired 2-char markers: **bold**, __italic__, ~~strike~~, ||spoiler||
+        if i + 2 <= source.len() {
+            let m2 = source[i..i + 2].clone()
+            let cid2: u32 = match m2 {
+                "**" => CT_MESSAGE_ENTITY_BOLD,
+                "__" => CT_MESSAGE_ENTITY_ITALIC,
+                "~~" => CT_MESSAGE_ENTITY_STRIKE,
+                "||" => CT_MESSAGE_ENTITY_SPOILER,
+                _ => 0u32
+            }
+            if cid2 != 0u32 {
+                let end_opt: Option<u64> = try source.find_from(m2, i + 2)
+                if end_opt is .Some(end_idx) {
+                    let inner = source[i + 2..end_idx].clone()
+                    let len = utf16_len(inner)
+                    if len > 0i32 {
+                        entities.push(MsgEntity { cid: cid2, offset: utf16_pos, length: len })
+                        out.push(inner)
+                        utf16_pos += len
+                    }
+                    i = end_idx + 2
+                    continue
+                }
+            }
+        }
+        // Paired 1-char marker: *italic* or _italic_
+        if source.byte(i) == '*' || source.byte(i) == '_' {
+            let m1 = source[i..i + 1].clone()
+            let end_opt: Option<u64> = try source.find_from(m1, i + 1)
+            if end_opt is .Some(end_idx) && end_idx > i + 1 {
+                let inner = source[i + 1..end_idx].clone()
+                if !inner.starts_with(" ") && !inner.ends_with(" ") && !inner.contains("\n") {
+                    let len = utf16_len(inner)
+                    entities.push(MsgEntity { cid: CT_MESSAGE_ENTITY_ITALIC, offset: utf16_pos, length: len })
+                    out.push(inner)
+                    utf16_pos += len
+                    i = end_idx + 1
+                    continue
+                }
+            }
+        }
+        // Backslash escape
+        if source.byte(i) == '\\' && i + 1 < source.len() {
+            let ch_s = source[i + 1..i + 2].clone()
+            out.push(ch_s)
+            utf16_pos += 1i32
+            i += 2
+            continue
+        }
+        // Plain UTF-8 codepoint
+        let b0 = source.byte(i)
+        let clen: u64 = if b0 < 0x80u8 { 1 }
+            else if (b0 & 0xe0u8) == 0xc0u8 { 2 }
+            else if (b0 & 0xf0u8) == 0xe0u8 { 3 }
+            else { 4 }
+        let end = std.num.min(i + clen, source.len())
+        let piece = source[i..end].clone()
+        utf16_pos += if clen == 4 { 2i32 } else { 1i32 }
+        out.push(piece)
+        i = end
+    }
+    (move out, move entities)
+}
+
+priv fn sort_entities(mut entities: Vec<MsgEntity>) {
+    // Simple insertion sort by (offset ASC, length DESC) — max 100 entities
+    let i: u64 = 1
+    while i < entities.len() {
+        let j = i
+        while j > 0 {
+            let prev = entities[j - 1].clone()
+            let cur = entities[j].clone()
+            let swap = prev.offset > cur.offset || (prev.offset == cur.offset && prev.length < cur.length)
+            if !swap { break }
+            entities[j - 1] = move cur
+            entities[j] = move prev
+            j -= 1
+        }
+        i += 1
+    }
+}
+
+priv fn parse_markup(source: str, format: str) -> (str, Vec<MsgEntity>) fails { Problem } {
+    if format.is_empty() || format == "plain" {
+        return (source.clone(), [])
+    }
+    let (text, entities) = match format {
+        "html" => parse_html(source)?,
+        "markdown" => parse_markdown(source)?,
+        _ => fail usage("--format must be plain, markdown or html")
+    }
+    if entities.len() > 100 || std.text.char_count(text) > 4096 || text.contains("\0") {
+        fail usage("formatted messages allow up to 4096 valid characters and 100 entities")
+    }
+    sort_entities(mut entities)
+    (move text, move entities)
+}
+
+priv fn write_tl_entities(mut w: TlWriter, entities: Vec<MsgEntity>) {
+    w.vec_hdr(entities.len())
+    for e in entities {
+        w.u32(e.cid)
+        if e.cid == CT_MESSAGE_ENTITY_BLOCKQUOTE {
+            w.u32(0u32) // flags
+        }
+        w.i32(e.offset)
+        w.i32(e.length)
+        if e.cid == CT_MESSAGE_ENTITY_TEXT_URL || e.cid == CT_MESSAGE_ENTITY_PRE {
+            w.str(e.extra)
+        }
+    }
+}
+
+test "HTML and Markdown markup parsing and validation" {
+    let (t1, e1) = parse_markup("<b>hi</b> <a href=\"https://example.com\">link</a>", "html")?
+    assert t1 == "hi link"
+    assert e1.len() == 2
+    assert e1[0].cid == CT_MESSAGE_ENTITY_BOLD && e1[0].offset == 0i32 && e1[0].length == 2i32
+    assert e1[1].cid == CT_MESSAGE_ENTITY_TEXT_URL && e1[1].offset == 3i32 && e1[1].length == 4i32 && e1[1].extra == "https://example.com"
+
+    // Reject unclosed tags, javascript links, credentials in URLs, tg:// links
+    assert (try parse_markup("<b>unclosed", "html")).is_err()
+    assert (try parse_markup("<a href=\"javascript:alert(1)\">x</a>", "html")).is_err()
+    assert (try parse_markup("<a href=\"https://user:pass@example.com\">x</a>", "html")).is_err()
+    assert (try parse_markup("<div>nope</div>", "html")).is_err()
+
+    let (t2, e2) = parse_markup("**bold** and [site](https://telegram.org) `code`", "markdown")?
+    assert t2 == "bold and site code"
+    assert e2.len() == 3
+    assert (try parse_markup("[me](tg://user?id=1)", "markdown")).is_err()
+}

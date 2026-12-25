@@ -1,0 +1,85 @@
+namespace clit
+
+priv fn token(s: str, max: u64) -> bool {
+    if s.is_empty() || s.len() > max { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' { return false }
+    }
+    true
+}
+
+priv const LINK_ERROR: str = "use an https://t.me or tg:// Telegram link"
+
+priv fn param(raw: str) -> str fails { Problem } {
+    let value = ""
+    std.enc.push_percent_decode_form(mut value, raw) catch { _ => fail usage("invalid link parameters") }
+    value
+}
+
+priv fn link(s: str) -> (str, Map<str, str>) fails { Problem } {
+    if !(s.starts_with("https://t.me/") || s.starts_with("t.me/") || s.starts_with("tg://")) || controls(s) {
+        fail usage(LINK_ERROR.clone())
+    }
+    let path = s.strip_prefix("https://") ?? s.clone()
+    let q = path.find("?") ?? path.len()
+    let base = path[0..q].clone()
+    if s.contains("#") || !(base.starts_with("t.me/") || base is "tg://resolve" | "tg://join") {
+        fail usage(LINK_ERROR.clone())
+    }
+    let params: Map<str, str> = Map.new()
+    if q < path.len() {
+        for pair in path[q+1..path.len()].clone().split("&") {
+            if pair.is_empty() { continue }
+            if pair.contains(";") { fail usage("invalid link parameters") }
+            let eq = pair.find("=") ?? pair.len()
+            let key = param(pair[0..eq].clone())?
+            if params.contains(key) { fail usage("duplicate link parameter") }
+            let value = if eq == pair.len() { "" } else { param(pair[eq+1..pair.len()].clone())? }
+            params.insert(move key, move value)
+        }
+    }
+    (move base, move params)
+}
+
+priv fn invite(s: str) fails { Problem } {
+    let (base, params) = link(s)?
+    let hash = if base == "tg://join" && params.len() == 1 {
+        params.get("invite") ?? ""
+    } else if params.is_empty() {
+        base.strip_prefix("t.me/+") ?? base.strip_prefix("t.me/joinchat/") ?? ""
+    } else { "" }
+    if !token(hash, 256) { fail usage("expected a private t.me/+… invite link") }
+}
+
+priv fn bot(mut r: Request) fails { Problem } {
+    if (r.name is "test start" | "test startgroup") && r.target.contains("/") {
+        let (base, params) = link(r.target)?
+        let name = if base == "tg://resolve" { params.remove("domain") ?? "" } else { base.strip_prefix("t.me/") ?? "" }
+        if name.starts_with("@") || !username(name) { fail usage("invalid bot username in link") }
+        if params.contains("admin") { fail usage("admin links require a manual permissions review") }
+        let op = operation(r.name)
+        if params.len() != 1 || !params.contains(op) { fail usage("expected a ?$op link with no other actions") }
+        if r.flags.contains("payload") { fail usage("choose a link or --payload") }
+        r.target = "@$name"
+        r.flags.insert("payload", params.get(op) ?? "")
+    }
+    if !peer(r.target) || r.target.starts_with("-") { fail usage("expected a bot username or user ID") }
+    if r.flags.contains("group") && !peer(r.value("group")) { fail usage("invalid --group") }
+    let payload = r.value("payload")
+    if !payload.is_empty() && !token(payload, 64) { fail usage("a start payload must contain 1–64 base64url characters") }
+    if r.name == "test send" && r.value("text").trim().is_empty() { fail usage("send requires --text") }
+    if r.flags.contains("topic") && !r.flags.contains("group") {
+        fail usage("a topic requires a group send or press and a positive topic ID")
+    }
+    if r.on("no-wait") && r.flags.contains("expect") { fail usage("--expect conflicts with --no-wait") }
+}
+
+test "decode link parameters before checking duplicates and admin actions" {
+    let r = parse(["test", "start", "tg://resolve?domain=ExampleBot&start=one%5Ftwo", "--dry-run"])?
+    bot(mut r)?
+    assert r.target == "@ExampleBot"
+    assert r.value("payload") == "one_two"
+    assert (try link("t.me/Bot?start=a&%73tart=b")).is_err()
+    assert (try link("https://tg://resolve?domain=Bot&start=abc")).is_err()
+}

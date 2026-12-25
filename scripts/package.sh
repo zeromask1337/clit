@@ -1,8 +1,9 @@
 #!/bin/sh
-# CI splits packaging across runners. A local invocation does both steps.
+# CI splits packaging across native runners and a signing runner.
+# A local invocation builds all targets and signs (or stages with --stage).
 set -eu
 cd "$(dirname "$0")/.."
-export CGO_ENABLED=0 GOFLAGS='' GOWORK=off COPYFILE_DISABLE=1 LC_ALL=C
+export COPYFILE_DISABLE=1 LC_ALL=C
 version=${CLIT_VERSION:?Set CLIT_VERSION to the planned release version}
 if ! printf '%s\n' "$version" | awk -F. '
     NF != 3 || NR != 1 { exit 1 }
@@ -11,35 +12,87 @@ if ! printf '%s\n' "$version" | awk -F. '
     echo "Expected CLIT_VERSION in X.Y.Z format" >&2
     exit 1
 fi
+
 mode=${1:-}
+archive_target=${2:-}
 unsigned="bin/staging/v$version"
 output="bin/release/v$version"
 sign=yes
+all_targets="darwin/arm64 linux/arm64 linux/amd64"
+
 case "$mode" in
-    --stage) output=$unsigned; sign=no ;;
-    --sign) ;;
-    '') case "$version" in 1.0.0|1.0.1) sign=no ;; esac ;;
-    *) echo "Usage: scripts/package.sh [--stage | --sign]" >&2; exit 1 ;;
+    --archive)
+        [ -n "$archive_target" ] || { echo "Usage: scripts/package.sh --archive <os>/<arch>" >&2; exit 1; }
+        output=$unsigned
+        sign=no
+        targets="$archive_target"
+        ;;
+    --finalize-stage)
+        output=$unsigned
+        sign=no
+        targets="$all_targets"
+        ;;
+    --stage)
+        output=$unsigned
+        sign=no
+        targets="$all_targets"
+        ;;
+    --sign)
+        targets="$all_targets"
+        ;;
+    '')
+        case "$version" in 1.0.0|1.0.1) sign=no ;; esac
+        targets="$all_targets"
+        ;;
+    *)
+        echo "Usage: scripts/package.sh [--stage | --archive <os>/<arch> | --finalize-stage | --sign]" >&2
+        exit 1
+        ;;
 esac
+
 if [ "$sign" = yes ]; then
     : "${CLIT_SIGNING_KEY:?Set CLIT_SIGNING_KEY to the release private key path}"
 fi
+
 mkdir -p "$output"
 stage=$(mktemp -d "$output/.pack.XXXXXX")
-trap 'rm -rf "$stage"' EXIT
+version_backup=""
+cleanup() {
+    if [ -n "$version_backup" ] && [ -f "$version_backup" ]; then
+        cp "$version_backup" src/version.blood
+    fi
+    rm -rf "$stage"
+}
+trap cleanup EXIT
 
-for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+if [ "$mode" != --sign ] && [ "$mode" != --finalize-stage ] && [ -f src/version.blood ]; then
+    version_backup="$stage/version.blood.orig"
+    cp src/version.blood "$version_backup"
+    printf 'namespace clit\n\npriv const VERSION: str = "%s"\n' "$version" > src/version.blood
+fi
+
+for target in $targets; do
     os=${target%/*}
     arch=${target#*/}
     name="clit_v${version}_${os}_${arch}"
-    if [ "$mode" = --sign ]; then
-        # The signing runner only handles the four expected archives as data.
+    if [ "$mode" = --sign ] || [ "$mode" = --finalize-stage ]; then
         cp "$unsigned/$name.tar.gz" "$stage/"
         continue
     fi
     printf 'Building %s\n' "$name"
     mkdir "$stage/$name"
-    GOOS=$os GOARCH=$arch go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w -X clit/internal/cli.version=$version" -o "$stage/$name/clit" .
+    if [ "$mode" = --archive ]; then
+        blood build -o "$stage/$name/clit"
+    else
+        blood_target=""
+        case "$target" in
+            darwin/arm64) blood_target=macos-arm64 ;;
+            linux/arm64)  blood_target=linux-arm64 ;;
+            linux/amd64)  blood_target=linux-x64 ;;
+            *) echo "Unsupported target: $target" >&2; exit 1 ;;
+        esac
+        blood build --target "$blood_target" -o "$stage/$name/clit"
+    fi
     cp README.md "$stage/$name/"
     mkdir -p "$stage/$name/assets" "$stage/$name/skills/clit/agents" "$stage/$name/docs"
     cp assets/icon.gif "$stage/$name/assets/"
@@ -48,6 +101,11 @@ for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
     cp docs/*.md "$stage/$name/docs/"
     tar -czf "$stage/$name.tar.gz" -C "$stage" "$name"
 done
+
+if [ "$mode" = --archive ]; then
+    mv "$stage"/*.tar.gz "$output/"
+    exit 0
+fi
 
 checksum() {
     if command -v sha256sum >/dev/null 2>&1; then

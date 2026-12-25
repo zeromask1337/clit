@@ -1,0 +1,506 @@
+namespace clit
+
+// Table-driven Telegram TL binary encoder and decoder (MTProto + Layer 236).
+
+pub struct TlWriter {
+    buf: Vec<u8> = []
+}
+
+pub fn TlWriter.new() -> TlWriter { TlWriter { buf: [] } }
+
+pub fn TlWriter.u32(mut w: TlWriter, v: u32) {
+    w.buf.push((v & 0xffu32).to_u8())
+    w.buf.push(((v >> 8u32) & 0xffu32).to_u8())
+    w.buf.push(((v >> 16u32) & 0xffu32).to_u8())
+    w.buf.push(((v >> 24u32) & 0xffu32).to_u8())
+}
+
+pub fn TlWriter.i32(mut w: TlWriter, v: i32) {
+    w.u32(v.to_u32())
+}
+
+pub fn TlWriter.u64(mut w: TlWriter, v: u64) {
+    w.u32((v & 0xffffffffu64).to_u32())
+    w.u32((v >> 32).to_u32())
+}
+
+pub fn TlWriter.i64(mut w: TlWriter, v: i64) {
+    w.u64(v.to_u64())
+}
+
+pub fn TlWriter.f64(mut w: TlWriter, v: f64) {
+    w.u64(std.f64.to_bits(v))
+}
+
+pub fn TlWriter.bool(mut w: TlWriter, v: bool) {
+    w.u32(if v { TL_BOOL_TRUE } else { TL_BOOL_FALSE })
+}
+
+pub fn TlWriter.raw(mut w: TlWriter, data: [u8]) {
+    for b in data { w.buf.push(b) }
+}
+
+pub fn TlWriter.bytes(mut w: TlWriter, data: [u8]) {
+    let n = data.len
+    if n < 254 {
+        w.buf.push(n.to_u8())
+        for b in data { w.buf.push(b) }
+        let rem = (n + 1) % 4
+        if rem != 0 {
+            for _ in 0..(4 - rem) { w.buf.push(0u8) }
+        }
+    } else {
+        w.buf.push(254u8)
+        w.buf.push((n & 0xff).to_u8())
+        w.buf.push(((n >> 8) & 0xff).to_u8())
+        w.buf.push(((n >> 16) & 0xff).to_u8())
+        for b in data { w.buf.push(b) }
+        let rem = n % 4
+        if rem != 0 {
+            for _ in 0..(4 - rem) { w.buf.push(0u8) }
+        }
+    }
+}
+
+pub fn TlWriter.str(mut w: TlWriter, s: str) {
+    let b = std.bytes.of_str(s)
+    w.bytes(b.view_of())
+}
+
+pub fn TlWriter.vec_hdr(mut w: TlWriter, count: u64) {
+    w.u32(TL_VECTOR)
+    w.u32(count.to_u32())
+}
+
+pub struct TlObj {
+    cid: u32 = 0u32
+    names: Vec<str> = []
+    vals: Vec<TlVal> = []
+}
+
+pub enum TlVal {
+    Int(i32),
+    Long(i64),
+    Double(f64),
+    Bool(bool),
+    Bytes(Vec<u8>),
+    Str(str),
+    Vec(Vec<TlVal>),
+    Obj(TlObj),
+    Null,
+}
+
+pub fn TlObj.empty() -> TlObj { TlObj {} }
+
+pub fn TlObj.find_idx(o: TlObj, name: str) -> Option<u64> {
+    for i in 0..o.names.len() {
+        if o.names[i] == name { return .Some(i) }
+    }
+    .None
+}
+
+pub fn TlObj.has(o: TlObj, name: str) -> bool {
+    let .Some(idx) = o.find_idx(name) else { return false }
+    !(o.vals[idx] is .Null)
+}
+
+pub fn TlObj.i32(o: TlObj, name: str) -> i32 {
+    let .Some(idx) = o.find_idx(name) else { return 0i32 }
+    match o.vals[idx] {
+        .Int(v) => v,
+        .Long(v) => v.to_i32(),
+        _ => 0i32
+    }
+}
+
+pub fn TlObj.i64(o: TlObj, name: str) -> i64 {
+    let .Some(idx) = o.find_idx(name) else { return 0 }
+    match o.vals[idx] {
+        .Long(v) => v,
+        .Int(v) => v.to_i64(),
+        _ => 0
+    }
+}
+
+pub fn TlObj.opt_i32(o: TlObj, name: str) -> Option<i32> {
+    let .Some(idx) = o.find_idx(name) else { return .None }
+    match o.vals[idx] {
+        .Int(v) => .Some(v),
+        _ => .None
+    }
+}
+
+pub fn TlObj.f64(o: TlObj, name: str) -> f64 {
+    let .Some(idx) = o.find_idx(name) else { return 0.0 }
+    match o.vals[idx] {
+        .Double(v) => v,
+        .Int(v) => v.to_f64(),
+        .Long(v) => v.to_f64(),
+        _ => 0.0
+    }
+}
+
+pub fn TlObj.bool(o: TlObj, name: str) -> bool {
+    let .Some(idx) = o.find_idx(name) else { return false }
+    match o.vals[idx] {
+        .Bool(v) => v,
+        _ => false
+    }
+}
+
+pub fn TlObj.str(o: TlObj, name: str) -> str {
+    let .Some(idx) = o.find_idx(name) else { return "" }
+    match o.vals[idx] {
+        .Str(v) => v.clone(),
+        .Bytes(v) => v.view_of().to_str() catch { _ => "" },
+        _ => ""
+    }
+}
+
+pub fn TlObj.bytes(o: TlObj, name: str) -> Vec<u8> {
+    let .Some(idx) = o.find_idx(name) else { return [] }
+    match o.vals[idx] {
+        .Bytes(v) => v.clone(),
+        .Str(v) => std.bytes.of_str(v),
+        _ => []
+    }
+}
+
+pub fn TlObj.obj(o: TlObj, name: str) -> TlObj {
+    let .Some(idx) = o.find_idx(name) else { return TlObj.empty() }
+    match o.vals[idx] {
+        .Obj(v) => v.clone(),
+        _ => TlObj.empty()
+    }
+}
+
+pub fn TlObj.opt_obj(o: TlObj, name: str) -> Option<TlObj> {
+    let .Some(idx) = o.find_idx(name) else { return .None }
+    match o.vals[idx] {
+        .Obj(v) => .Some(v.clone()),
+        _ => .None
+    }
+}
+
+pub fn TlObj.vec(o: TlObj, name: str) -> Vec<TlVal> {
+    let .Some(idx) = o.find_idx(name) else { return [] }
+    match o.vals[idx] {
+        .Vec(v) => v.clone(),
+        _ => []
+    }
+}
+
+pub fn TlObj.objs(o: TlObj, name: str) -> Vec<TlObj> {
+    let out: Vec<TlObj> = []
+    for item in o.vec(name) {
+        match item {
+            .Obj(sub) => out.push(sub.clone()),
+            _ => ()
+        }
+    }
+    out
+}
+
+pub fn TlObj.i32s(o: TlObj, name: str) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for item in o.vec(name) {
+        match item {
+            .Int(v) => out.push(v),
+            _ => ()
+        }
+    }
+    out
+}
+
+pub fn TlObj.i64s(o: TlObj, name: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for item in o.vec(name) {
+        match item {
+            .Long(v) => out.push(v),
+            .Int(v) => out.push(v.to_i64()),
+            _ => ()
+        }
+    }
+    out
+}
+
+pub fn TlObj.strs(o: TlObj, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in o.vec(name) {
+        match item {
+            .Str(v) => out.push(v.clone()),
+            _ => ()
+        }
+    }
+    out
+}
+
+// =========================================================================
+// Table-driven TL Reader
+// =========================================================================
+
+pub struct TlReader {
+    data: Vec<u8>
+    pos: u64 = 0
+}
+
+pub fn TlReader.new(move data: Vec<u8>) -> TlReader {
+    TlReader { data, pos: 0 }
+}
+
+pub fn TlReader.remaining(r: TlReader) -> u64 {
+    if r.pos <= r.data.len() { r.data.len() - r.pos } else { 0 }
+}
+
+pub fn TlReader.u32(mut r: TlReader) -> u32 fails { Problem } {
+    if r.pos + 4 > r.data.len() { fail operational("unexpected EOF in TL stream") }
+    let b0 = r.data[r.pos].to_u32()
+    let b1 = r.data[r.pos + 1].to_u32()
+    let b2 = r.data[r.pos + 2].to_u32()
+    let b3 = r.data[r.pos + 3].to_u32()
+    r.pos += 4
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+pub fn TlReader.i32(mut r: TlReader) -> i32 fails { Problem } {
+    r.u32()?.to_i32()
+}
+
+pub fn TlReader.u64(mut r: TlReader) -> u64 fails { Problem } {
+    let lo = r.u32()?.to_u64()
+    let hi = r.u32()?.to_u64()
+    lo | (hi << 32)
+}
+
+pub fn TlReader.i64(mut r: TlReader) -> i64 fails { Problem } {
+    r.u64()?.to_i64()
+}
+
+pub fn TlReader.f64(mut r: TlReader) -> f64 fails { Problem } {
+    std.f64.from_bits(r.u64()?)
+}
+
+pub fn TlReader.fixed(mut r: TlReader, n: u64) -> Vec<u8> fails { Problem } {
+    if r.pos + n > r.data.len() { fail operational("unexpected EOF in TL fixed bytes") }
+    let out: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n { out.push(r.data[r.pos + i]) }
+    r.pos += n
+    out
+}
+
+pub fn TlReader.bytes(mut r: TlReader) -> Vec<u8> fails { Problem } {
+    if r.pos >= r.data.len() { fail operational("unexpected EOF in TL bytes") }
+    let first = r.data[r.pos].to_u64()
+    let len: u64 = 0
+    let pad: u64 = 0
+    if first < 254 {
+        len = first
+        r.pos += 1
+        pad = (4 - ((len + 1) % 4)) % 4
+    } else if first == 254 {
+        if r.pos + 4 > r.data.len() { fail operational("unexpected EOF in TL long bytes") }
+        len = r.data[r.pos + 1].to_u64() | (r.data[r.pos + 2].to_u64() << 8) | (r.data[r.pos + 3].to_u64() << 16)
+        r.pos += 4
+        pad = (4 - (len % 4)) % 4
+    } else {
+        fail operational("invalid TL bytes prefix")
+    }
+    if r.pos + len + pad > r.data.len() { fail operational("TL bytes exceed buffer") }
+    let out: Vec<u8> = Vec.with_capacity(len)
+    for i in 0..len { out.push(r.data[r.pos + i]) }
+    r.pos += len + pad
+    out
+}
+
+priv fn TlReader.str(mut r: TlReader) -> str fails { Problem } {
+    let b = r.bytes()?
+    b.view_of().to_str() catch { _ => "" }
+}
+
+priv fn TlReader.read_bare_message(mut r: TlReader, depth: u64) -> TlObj fails { Problem } {
+    let msg_id = r.i64()?
+    let seqno = r.i32()?
+    let nbytes = r.i32()?
+    if nbytes < 0 || r.pos + nbytes.to_u64() > r.data.len() {
+        fail operational("invalid container message length")
+    }
+    let slice = r.fixed(nbytes.to_u64())?
+    let sub = TlReader.new(move slice)
+    let body = sub.read_object(depth + 1)?
+    TlObj {
+        cid: 0x5bb8e511u32,
+        names: ["msg_id", "seqno", "body"],
+        vals: [.Long(msg_id), .Int(seqno), .Obj(move body)],
+    }
+}
+
+priv fn TlReader.read_bare_salt(mut r: TlReader) -> TlObj fails { Problem } {
+    let valid_since = r.i32()?
+    let valid_until = r.i32()?
+    let salt = r.i64()?
+    TlObj {
+        cid: 0x0949d9dcu32,
+        names: ["valid_since", "valid_until", "salt"],
+        vals: [.Int(valid_since), .Int(valid_until), .Long(salt)],
+    }
+}
+
+priv fn TlReader.read_val(mut r: TlReader, code: str, depth: u64) -> TlVal fails { Problem } {
+    if depth > 64 { fail operational("TL nesting too deep") }
+    match code {
+        "i" => .Int(r.i32()?),
+        "l" => .Long(r.i64()?),
+        "d" => .Double(r.f64()?),
+        "s" => .Str(r.str()?),
+        "b" => .Bytes(r.bytes()?),
+        "1" => .Bytes(r.fixed(16)?),
+        "2" => .Bytes(r.fixed(32)?),
+        "B" => {
+            let cid = r.u32()?
+            if cid == TL_BOOL_TRUE { .Bool(true) }
+            else if cid == TL_BOOL_FALSE { .Bool(false) }
+            else { fail operational("expected TL Bool") }
+        },
+        "o" => .Obj(r.read_object(depth + 1)?),
+        "M" => .Obj(r.read_bare_message(depth + 1)?),
+        "S" => .Obj(r.read_bare_salt()?),
+        _ => {
+            if code.starts_with("V") || code.starts_with("v") {
+                if code.starts_with("V") {
+                    let vcid = r.u32()?
+                    if vcid != TL_VECTOR { fail operational("expected TL vector constructor") }
+                }
+                let count = r.u32()?.to_u64()
+                if count > 1_000_000 { fail operational("TL vector too large") }
+                let elem = code[1..code.len()].clone()
+                let items: Vec<TlVal> = Vec.with_capacity(std.num.min(count, 1024))
+                for _ in 0..count {
+                    items.push(r.read_val(elem, depth + 1)?)
+                }
+                .Vec(move items)
+            } else {
+                fail operational("unknown TL field type $code")
+            }
+        }
+    }
+}
+
+pub fn TlReader.read_object(mut r: TlReader, depth: u64) -> TlObj fails { Problem } {
+    if depth > 64 { fail operational("TL nesting too deep") }
+    let cid = r.u32()?
+    if cid == TL_GZIP_PACKED {
+        let packed = r.bytes()?
+        let plain = std.compress.gzip.decompress(packed.view_of(), 64 * 1024 * 1024) catch {
+            _ => fail operational("failed to decompress gzip_packed TL payload")
+        }
+        let sub = TlReader.new(move plain)
+        return sub.read_object(depth + 1)?
+    }
+    if cid == TL_BOOL_TRUE {
+        return TlObj { cid, names: ["value"], vals: [.Bool(true)] }
+    }
+    if cid == TL_BOOL_FALSE {
+        return TlObj { cid, names: ["value"], vals: [.Bool(false)] }
+    }
+    if cid == TL_NULL {
+        return TlObj { cid }
+    }
+    if cid == TL_VECTOR {
+        let count = r.u32()?.to_u64()
+        if count > 1_000_000 { fail operational("TL vector too large") }
+        let items: Vec<TlVal> = Vec.with_capacity(std.num.min(count, 1024))
+        for _ in 0..count {
+            items.push(.Obj(r.read_object(depth + 1)?))
+        }
+        return TlObj { cid, names: ["items"], vals: [.Vec(move items)] }
+    }
+    if cid == TL_RPC_RESULT {
+        let req_msg_id = r.i64()?
+        let result = r.read_object(depth + 1)?
+        return TlObj {
+            cid,
+            names: ["req_msg_id", "result"],
+            vals: [.Long(req_msg_id), .Obj(move result)],
+        }
+    }
+    let desc = tl_descriptor(cid)
+    if desc.is_empty() {
+        // Check if it is a known zero-field constructor (all zero-field ctors return "" from tl_descriptor!)
+        return TlObj { cid }
+    }
+    let names: Vec<str> = []
+    let vals: Vec<TlVal> = []
+    let f0: u32 = 0u32
+    let f1: u32 = 0u32
+    let flag_count: u64 = 0
+    for field in desc.split(",") {
+        let colon = field.find(":") ?? continue
+        let fname = field[0..colon].clone()
+        let spec = field[colon + 1..field.len()].clone()
+        if spec == "#" {
+            let fv = r.u32()?
+            if flag_count == 0 { f0 = fv } else { f1 = fv }
+            flag_count += 1
+            names.push(move fname)
+            vals.push(.Int(fv.to_i32()))
+            continue
+        }
+        let q = spec.find("?") ?? spec.len()
+        if q < spec.len() {
+            let cond = spec[0..q].clone()
+            let dot = cond.find(".") ?? continue
+            let which = std.num.parse_u64(cond[0..dot]) ?? 0
+            let bit = std.num.parse_u64(cond[dot + 1..cond.len()]) ?? 0
+            let word = if which == 0 { f0 } else { f1 }
+            let set = ((word >> bit.to_u32()) & 1u32) != 0u32
+            let ftype = spec[q + 1..spec.len()].clone()
+            if ftype == "t" {
+                names.push(move fname)
+                vals.push(.Bool(set))
+            } else if set {
+                let v = r.read_val(ftype, depth + 1)?
+                names.push(move fname)
+                vals.push(move v)
+            } else {
+                names.push(move fname)
+                vals.push(.Null)
+            }
+        } else {
+            let v = r.read_val(spec, depth + 1)?
+            names.push(move fname)
+            vals.push(move v)
+        }
+    }
+    TlObj { cid, names, vals }
+}
+
+priv fn tl_decode(move data: Vec<u8>) -> TlObj fails { Problem } {
+    let r = TlReader.new(move data)
+    r.read_object(0)?
+}
+
+test "TL encode and table-driven Layer 236 decode including gzip" {
+    // Encode a rpc_error#2144ca19(420, "FLOOD_WAIT_17") wrapped in gzip_packed
+    let inner = TlWriter.new()
+    inner.u32(TL_RPC_ERROR)
+    inner.i32(420i32)
+    inner.str("FLOOD_WAIT_17")
+    let gz = std.compress.gzip.compress(inner.buf.view_of())
+
+    let outer = TlWriter.new()
+    outer.u32(TL_GZIP_PACKED)
+    outer.bytes(gz.view_of())
+
+    let obj = tl_decode(move outer.buf)?
+    assert obj.cid == TL_RPC_ERROR
+    assert obj.i32("error_code") == 420i32
+    assert obj.str("error_message") == "FLOOD_WAIT_17"
+
+    // Encode a PeerChannel + flags test (reactionEmoji)
+    let w2 = TlWriter.new()
+    w2.u32(CT_PEER_CHANNEL)
+    w2.i64(1234567890)
+    let pc = tl_decode(move w2.buf)?
+    assert pc.cid == CT_PEER_CHANNEL
+    assert pc.i64("channel_id") == 1234567890
+}

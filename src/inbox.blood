@@ -1,0 +1,133 @@
+namespace clit
+
+priv fn id32(s: str) -> bool { decimal(s) > 0 && decimal(s) <= 2147483647 }
+
+priv fn cursor_valid(raw: str, kind: str) -> bool {
+    if raw.len() > 68 { return false }
+    let parts = raw.split(":")
+    if kind == "topics" {
+        return parts.len() == 6 && parts[0] == "t" && decimal(parts[1]) < 0 && id32(parts[2]) &&
+            id32(parts[3]) && id32(parts[4]) && id32(parts[5])
+    }
+    if parts.len() != 4 { return false }
+    if kind == "dialogs" {
+        if parts[3] == "0" { return decimal(parts[0]) != 0 && id32(parts[1]) && id32(parts[2]) }
+        return raw.starts_with("0:0:0:") && id32(parts[3]) && decimal(parts[3]) <= 100
+    }
+    let id = decimal(parts[1])
+    parts[0] == "s" && id != 0 && id != -1000000000000 && id > -2000000000000 && id < 1099511627776 &&
+        (parts[2] == "0" || id32(parts[2])) && id32(parts[3])
+}
+
+priv fn search(r: Request) fails { Problem } {
+    let query = r.value("query")
+    let cursor = r.value("cursor")
+    if r.name == "find" {
+        if query.trim().is_empty() { fail usage("provide a non-empty --query") }
+        return
+    }
+    if r.name != "dialogs" {
+        let filters = "photo video photo-video document url gif voice music round-video round-voice chat-photo call mention geo contact pinned poll"
+        if r.flags.contains("filter") && !filters.split(" ").contains(r.value("filter")) {
+            fail usage("invalid --filter, choose one of $filters")
+        }
+        if !query.is_empty() && query.trim().is_empty() { fail usage("provide a non-empty, valid --query") }
+        if query.is_empty() && !r.flags.contains("filter") && (r.name == "search-all" || !r.flags.contains("from")) {
+            fail usage("provide --query or --filter, or --from for a single chat")
+        }
+        let min: i64 = 0
+        for key in ["min-date", "max-date"] {
+            if !r.flags.contains(key) { continue }
+            let n = timestamp(r.value(key))
+            if n < 1 || n > 2147483647 || r.value(key).len() > 32 {
+                fail usage("--$key: use a date from Unix second 1 through 2147483647 (seconds, YYYY-MM-DD or RFC3339)")
+            }
+            if min >= n { fail usage("--min-date must precede --max-date") }
+            min = n
+        }
+        if !(r.value("search-type") is "" | "users" | "groups" | "channels") {
+            fail usage("--search-type must be users, groups or channels")
+        }
+    }
+    if !cursor.is_empty() && !cursor_valid(cursor, r.name) { fail usage("invalid --cursor, use next_cursor from ${r.name}") }
+}
+
+priv fn folders(r: Request) fails { Problem } {
+    if !(r.name is "folder create" | "folder update") { return }
+    if r.name == "folder create" && !r.flags.contains("folder-include") && (r.value("folder-types") is "" | "none") {
+        fail usage("folder create requires --folder-types or --folder-include")
+    }
+    let title = r.value("title")
+    if !title.is_empty() && (!valid_text(title, 12) || controls(title)) {
+        fail usage("folder title must be 1–12 characters without control characters")
+    }
+    let changed = !title.is_empty()
+    let seen: Vec<str> = []
+    for key in ["folder-types", "folder-skip", "folder-include", "folder-exclude", "folder-remove"] {
+        let raw = r.value(key)
+        if raw.is_empty() { continue }
+        changed = true
+        if key is "folder-types" | "folder-skip" {
+            let allowed = if key == "folder-types" { "contacts,non-contacts,groups,channels,bots" } else { "muted,read,archived" }
+            if raw != "none" && (raw.len() > 64 || !unique_items(raw, allowed)) {
+                fail usage("invalid or duplicate --$key value")
+            }
+            continue
+        }
+        if raw.len() > 3400 { fail usage("folder chat list too long") }
+        for item in raw.split(",") {
+            let id = std.text.ascii_lower_str(item.strip_prefix("@") ?? item.clone())
+            if !peer(item) || seen.contains(id) || seen.len() == 100 {
+                fail usage("provide at most 100 distinct valid chats across folder options")
+            }
+            seen.push(move id)
+        }
+    }
+    if !changed { fail usage("provide at least one folder change") }
+}
+
+priv fn forum(r: Request) fails { Problem } {
+    if !peer(r.target) || r.target == "me" { fail usage("expected a supergroup username or signed ID") }
+    let cursor = r.value("cursor")
+    if !cursor.is_empty() {
+        if !cursor_valid(cursor, "topics") { fail usage("invalid --cursor, use next_cursor from topics") }
+        if decimal(r.target) != 0 && cursor.split(":")[1] != r.target { fail usage("topic cursor belongs to a different chat") }
+    }
+    let topic = r.number("topic")
+    let title = r.value("title")
+    let icon = r.value("topic-icon")
+    if r.name == "topic edit" && title.is_empty() && icon.is_empty() { fail usage("topic edit requires --title or --topic-icon") }
+    if !title.is_empty() && !valid_text(title, 128) { fail usage("provide a topic --title of 1–128 valid characters") }
+    if r.flags.contains("topic-color") {
+        let color = std.text.ascii_upper_str(r.value("topic-color"))
+        if color.len() != 6 { fail usage("--topic-color requires six hexadecimal digits") }
+        if !(color is "6FB9F0" | "FFD67E" | "CB86DB" | "8EEE98" | "FF93B2" | "FB6F5F") {
+            fail usage("--topic-color must be 6FB9F0, FFD67E, CB86DB, 8EEE98, FF93B2 or FB6F5F")
+        }
+    }
+    if !icon.is_empty() {
+        if topic == 1 { fail usage("General does not support a custom icon") }
+        if icon.len() > 19 { fail usage("--topic-icon exceeds the maximum emoji ID length") }
+        if decimal(icon) <= 0 && !(icon == "0" && r.name == "topic edit") {
+            fail usage("--topic-icon requires a positive decimal emoji ID or 0 to clear on edit")
+        }
+    }
+    if (r.name is "topic hide" | "topic unhide") && topic != 1 { fail usage("only General (--topic 1) can be hidden or unhidden") }
+    if r.name == "topic delete" && topic == 1 { fail usage("General cannot be deleted") }
+}
+
+priv fn platform(r: Request) fails { Problem } {
+    let cursor = r.value("cursor")
+    if r.name.starts_with("story ") {
+        if !cursor.is_empty() && !id32(cursor) { fail usage("invalid story --cursor, use next_cursor from the previous page") }
+        if r.flags.contains("story-id") && !id32(r.value("story-id")) { fail usage("--story-id must be 1 through 2147483647") }
+        if (r.name is "story hide" | "story unhide") && r.target == "me" { fail usage("choose another peer's stories") }
+    } else if r.name.starts_with("call ") {
+        if decimal(r.target) > 0 || r.target == "me" { fail usage("group calls require a group or channel") }
+        if r.flags.contains("call-id") && decimal(r.value("call-id")) == 0 { fail usage("provide the decimal --call-id from call info") }
+    } else if !(r.value("stars-direction") is "" | "inbound" | "outbound") {
+        fail usage("--stars-direction must be inbound or outbound")
+    }
+    if !r.target.is_empty() && !peer(r.target) { fail usage("expected a username or signed chat ID") }
+    if cursor.len() > 1024 || controls(cursor) { fail usage("invalid --cursor, use next_cursor from the previous page") }
+}

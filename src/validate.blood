@@ -1,0 +1,226 @@
+namespace clit
+
+priv fn username(s: str) -> bool {
+    let start: u64 = if s.starts_with("@") { 1 } else { 0 }
+    if s.len() <= start || s.len() > start + 32 || !std.text.is_ascii_alpha(s.byte(start)) { return false }
+    for i in start+1..s.len() {
+        if !std.text.is_ascii_alnum(s.byte(i)) && s.byte(i) != '_' { return false }
+    }
+    true
+}
+
+priv fn decimal(s: str) -> i64 {
+    let n = std.num.parse_i64(s) ?? 0
+    if "$n" == s { n } else { 0 }
+}
+
+priv fn peer(s: str) -> bool { username(s) || decimal(s) != 0 }
+priv fn channel(s: str) -> bool {
+    let id = decimal(s)
+    (username(s) && s != "me" && !s.ends_with("_") && !s.contains("__")) ||
+        (id < -1000000000000 && id > -2000000000000)
+}
+
+priv fn valid_text(s: str, max: u64) -> bool {
+    !s.trim().is_empty() && std.text.char_count(s) <= max && !s.contains("\0")
+}
+
+priv fn controls(s: str) -> bool {
+    for c in s.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return true }
+    }
+    false
+}
+
+priv fn unique_items(raw: str, allowed: str) -> bool {
+    let seen: Vec<str> = []
+    let choices = allowed.split(",")
+    for item in raw.split(",") {
+        if !choices.contains(item) || seen.contains(item) { return false }
+        seen.push(item.clone())
+    }
+    true
+}
+
+priv fn common(r: Request) fails { Problem } {
+    if r.timeout() <= 0 || r.timeout() > 300000000000 { fail usage("timeout must be positive and at most 5m") }
+    if r.flags.contains("limit") && (r.number("limit") < 1 || r.number("limit") > 100) {
+        if r.name == "watch" && r.number("limit") == 0 { fail usage("--limit must be 1 through 100") }
+        fail usage("limit must be 1 through 100")
+    }
+    for key in ["message", "topic", "reply-to", "before", "after", "offset"] {
+        let n = r.number(key)
+        if n < 0 || n > 2147483647 { fail usage("IDs and offsets must be between 0 and 2147483647") }
+    }
+    if r.on("changes") && (r.flags.contains("from") || r.flags.contains("topic") || r.flags.contains("expect")) {
+        fail usage("--changes requires watch without --from, --topic or --expect")
+    }
+    if r.flags.contains("before") && r.flags.contains("after") { fail usage("choose --before or --after") }
+    let text = r.value("text")
+    if std.text.char_count(text) > 4096 || text.contains("\0") { fail usage("text must contain at most 4096 valid characters") }
+    if r.value("query").len() > 4096 || r.value("expect").len() > 16384 || r.value("button").len() > 4096 {
+        fail usage("query, expectation or button too long")
+    }
+    if r.flags.contains("folder") && (r.number("folder") < 2 || r.number("folder") > 2147483647) {
+        fail usage("use a custom --folder ID from folder list")
+    }
+}
+
+priv fn validate(mut r: Request) needs { std.sys.Clock } fails { Problem } {
+    common(r)?
+    let name = r.name.clone()
+    if name.starts_with("test ") {
+        bot(mut r)?
+    } else if name is "invite check" | "invite join" {
+        invite(r.target)?
+    } else if name.starts_with("account ") || name.starts_with("privacy ") || name == "logout" {
+        account(r)?
+    } else if name.starts_with("channel ") || name == "supergroup create" {
+        channels(r)?
+    } else if name.starts_with("forum ") || name.starts_with("topic ") || name == "topics" {
+        forum(r)?
+    } else if name.starts_with("invite ") || (name.starts_with("group ") && !(name is "group create" | "group add")) {
+        groups(r)?
+    } else if name.starts_with("story ") || name.starts_with("stars ") || name.starts_with("call ") {
+        platform(r)?
+    } else {
+        if !r.target.is_empty() && !peer(r.target) { fail usage("expected me, a username or signed chat ID") }
+        if r.flags.contains("from") && !peer(r.value("from")) { fail usage("invalid --from peer") }
+        if name.starts_with("folder ") {
+            folders(r)?
+        } else if name.starts_with("media ") || name.starts_with("poll ") {
+            media(r)?
+        } else if name is "search" | "search-all" | "dialogs" | "find" {
+            search(r)?
+        } else {
+            messaging(r)?
+        }
+    }
+    // The catalog declares --confirm on every destructive operation.
+    if signature(name).split("|")[1].split(" ").contains("confirm") &&
+        !(name == "channel about" && !r.on("remove")) && !r.on("confirm") && !r.on("dry-run") {
+        fail usage("$name requires --confirm to execute")
+    }
+}
+
+priv fn timestamp(raw: str) -> i64 {
+    if raw.is_empty() { return 0 }
+    if digits_only(raw) { return std.num.parse_i64(raw) ?? -1 }
+    let s = if raw.len() == 10 { "${raw}T00:00:00Z" } else { raw.clone() }
+    let t = std.time.parse_rfc3339(s) catch { std.Malformed { .. } => return -1 }
+    if t.ns % 1000000000 != 0 { return -1 }
+    t.ns / 1000000000
+}
+
+priv fn digits_only(s: str) -> bool {
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    !s.is_empty()
+}
+
+priv fn messaging(r: Request) needs { std.sys.Clock } fails { Problem } {
+    if r.flags.contains("schedule") {
+        let s = r.value("schedule")
+        let when = timestamp(s)
+        if s.len() > 25 || when < 0 || when > 2147483647 ||
+            (!digits_only(s) && (s.len() != 20 && s.len() != 25 || !s.contains("T") || s.contains("."))) {
+            fail usage("--schedule requires Unix seconds or an RFC3339 timestamp with a time zone and whole seconds")
+        }
+        let ahead = when * 1000000000 - std.sys.Clock.wall().ns
+        if ahead < 30000000000 || ahead > 31536000000000000 || when >= 2147483646 {
+            fail usage("--schedule must be 30 seconds to 365 days ahead")
+        }
+    }
+    if r.flags.contains("messages") {
+        let raw = r.value("messages")
+        if raw.len() > 219 || raw.split(",").len() > 20 { fail usage("--messages accepts at most 20 IDs") }
+        let seen: Vec<i64> = []
+        for item in raw.split(",") {
+            let n = std.num.parse_i64(item) ?? 0
+            if !digits_only(item) || item.len() > 10 || n <= 0 || n > 2147483647 {
+                fail usage("--messages requires comma-separated decimal IDs from 1 to 2147483647")
+            }
+            if seen.contains(n) { fail usage("duplicate ID in --messages") }
+            seen.push(n)
+        }
+    }
+    match r.name {
+        "send" | "reply" | "edit" | "draft set" => {
+            let text = r.value("text")
+            let file = r.flags.contains("file")
+            let fmt = r.value("format")
+            if r.flags.contains("format") && text.is_empty() { fail usage("--format requires text or a caption") }
+            if !(fmt is "" | "plain" | "markdown" | "html") { fail usage("--format must be plain, markdown or html") }
+            let rendered = if fmt is "markdown" | "html" {
+                let (plain, _) = parse_markup(text, fmt)?
+                plain
+            } else { text.clone() }
+            if rendered.trim().is_empty() && (!file || r.flags.contains("format")) {
+                fail usage("provide non-empty --text or --stdin, or attach a file to send or reply")
+            }
+            if file && (r.on("no-preview") || std.text.char_count(rendered) > 1024) {
+                fail usage("file captions allow up to 1024 characters and no --no-preview")
+            }
+        },
+        "forward" | "bulk forward" => {
+            if !peer(r.value("to")) { fail usage("${r.name} requires a valid --to chat") }
+        },
+        "react" => {
+            let emoji = r.value("emoji")
+            if (r.on("remove") && !emoji.is_empty()) || (!r.on("remove") && emoji.trim().is_empty()) || emoji.len() > 128 {
+                fail usage("choose --emoji or --remove")
+            }
+        },
+        "group add" | "group create" => {
+            let user = r.value("user")
+            if !peer(user) || user.starts_with("-") || user == "me" { fail usage("provide a username or user ID with --user") }
+            if r.name == "group create" && !valid_text(r.value("title"), 128) {
+                fail usage("group create requires a title of 1–128 characters")
+            }
+        },
+        _ => ()
+    }
+}
+
+priv fn media(r: Request) fails { Problem } {
+    let text = r.value("text")
+    if r.name.starts_with("media ") {
+        if r.name == "media album" && r.files.is_empty() { fail usage("media album requires 2–10 files") }
+        if r.value("file").len() > 4096 { fail usage("media requires valid absolute upload paths") }
+        for path in r.files {
+            if path.len() > 4096 { fail usage("media requires valid absolute upload paths") }
+        }
+        if std.text.char_count(text) > 1024 { fail usage("media captions allow up to 1024 characters") }
+    } else if r.name == "poll create" {
+        if !valid_text(text, 300) { fail usage("provide a question of 1–300 characters with --text or --stdin") }
+        if r.answers.len() < 2 { fail usage("provide 2–12 answers by repeating --poll-answer") }
+        let seen: Vec<str> = []
+        for answer in r.answers {
+            if !valid_text(answer, 100) { fail usage("each --poll-answer must contain 1–100 valid characters") }
+            if seen.contains(answer.trim()) { fail usage("duplicate poll answer") }
+            seen.push(answer.trim())
+        }
+    } else if r.name == "poll vote" {
+        let seen: Vec<i64> = []
+        for choice in r.choices {
+            if choice < 1 || choice > 100 || seen.contains(choice) {
+                fail usage("--poll-choice requires distinct answer numbers from 1 through 100")
+            }
+            seen.push(choice)
+        }
+    }
+}
+
+test "confirmations and sensitive previews" {
+    provide { std.sys.Clock.Fixed } {
+        let r = parse(["delete", "-1", "--message", "7", "--confirm=false"])?
+        assert (try validate(mut r)).is_err()
+        let p = parse(["send", "me", "--text", "private", "--file", "private", "--dry-run"])?
+        validate(mut p)?
+        assert preview(p, "default") == "send me with file"
+        let q = parse(["invite", "join", "t.me/+Private", "--dry-run"])?
+        validate(mut q)?
+        assert preview(q, "default") == "invite join"
+    }
+}

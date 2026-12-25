@@ -1,0 +1,157 @@
+namespace clit
+
+// v3 uses Go field names and nanoseconds. Omit zero-valued options, but
+// always send the two nonzero defaults explicitly. Never forward --profile.
+priv fn operation(name: str) -> str {
+    match name {
+        "send" => "message send",
+        "join" => "chat join",
+        "test start" | "test startgroup" | "test send" | "test press" |
+        "invite check" | "invite join" => name.split(" ")[1].clone(),
+        _ => name.clone()
+    }
+}
+
+priv fn field_name(key: str) -> str {
+    let name = ""
+    for part in key.split("-") {
+        if part == "id" {
+            name.push("ID")
+        } else {
+            name.push(std.text.ascii_upper_str(part[0..1].clone()))
+            name.push(part[1..part.len()].clone())
+        }
+    }
+    name
+}
+
+priv fn wire(r: Request) -> str {
+    let op = "v3/${operation(r.name)}"
+    let limit = if r.flags.contains("limit") { r.number("limit") } else if r.name == "watch" { 0 } else { 10 }
+    let body = "{\"Op\":${std.json.encode(op)},\"Target\":${std.json.encode(r.target)},\"Timeout\":${r.timeout()},\"Limit\":$limit"
+    for key in r.flags.keys_view() {
+        if key is "profile" | "chat" | "stdin" | "limit" | "timeout" | "poll-answer" | "poll-choice" | "dry-run" { continue }
+        let value = r.value(key)
+        body.push(",\"${field_name(key)}\":")
+        if flag_type(key) == "string" { body.push(std.json.encode(value)) } else { body.push(value) }
+    }
+    if !r.files.is_empty() { body.push(",\"AlbumFiles\":${std.json.encode(r.files)}") }
+    if !r.answers.is_empty() { body.push(",\"PollAnswers\":${std.json.encode(r.answers)}") }
+    if !r.choices.is_empty() { body.push(",\"PollChoices\":${std.json.encode(r.choices)}") }
+    body.push("}\n")
+    body
+}
+
+priv const LOST: str = "lost daemon response, check the chat before retrying"
+priv const WATCH_LOST: str = "watch connection lost, check history before restarting"
+priv const INCOMPATIBLE: str = "incompatible daemon, run clit daemon stop for this profile and retry"
+
+priv fn ready(mut poll: std.sys.Poller, deadline: u64) needs { std.sys.Poll, std.sys.Clock } fails { Problem } {
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let now = std.sys.Clock.now()
+        if deadline != 0 && now >= deadline { fail operational(LOST.clone()) }
+        let timeout: Option<u64> = if deadline == 0 { .None } else { .Some(deadline - now) }
+        let n = std.sys.Poll.wait(mut poll, mut events, timeout) catch { _ => fail operational(LOST.clone()) }
+        if n != 0 { return }
+    }
+}
+
+priv fn close_poll(mut poll: std.sys.Poller) needs { std.sys.Poll } {
+    std.sys.Poll.close(mut poll) catch { std.sys.IoError { .. } => return }
+}
+
+priv fn frame(line: [u8], watch: bool) -> (bool, str) fails { Problem, std.json.Bad } {
+    let source = std.json.Cursor.new(line)
+    let .Some(cursor) = source.next_doc()? else { fail operational(LOST.clone()) }
+    let ok = cursor.field("ok")?.as_bool()?
+    let event = cursor.str_or("event", "")?
+    if !ok {
+        let error = cursor.str_or("error", "")?
+        if error == "unknown command" { fail operational(INCOMPATIBLE.clone()) }
+        if watch { fail operational(move error) }
+    }
+    if !source.at_end() { fail operational(LOST.clone()) }
+    (ok, move event)
+}
+
+// One connection and one send, including on loss of the reply. A watch
+// switches from its setup deadline to an indefinite stream at ready.
+priv fn exchange(fd: std.os.Fd, r: Request) -> u8
+    needs { std.sys.Poll, std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { Problem } {
+    let tx = std.bytes.Bytes.new()
+    let ping = r.name == "status"
+    if ping { tx.push_str("{\"Op\":\"ping\"}\n") } else { tx.push_str(wire(r)) }
+    if tx.len() > 256 * 1024 { fail usage("request too large for daemon") }
+    let deadline = std.sys.Clock.now() + 2_000_000_000 + (if ping { 0 } else { r.timeout().to_u64() })
+    let poll = std.sys.Poll.open() catch { _ => fail operational("cannot open daemon poller") }
+    defer close_poll(mut poll)
+    let token = std.sys.Token { raw: 1 }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), token, std.sys.Interest.of(.Writable)) catch { _ => fail operational("cannot poll daemon socket") }
+    let sent: u64 = 0
+    while sent < tx.len() {
+        ready(mut poll, deadline)?
+        let n = std.sys.Net.send_from(fd, tx, sent) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            _ => fail operational(LOST.clone())
+        }
+        if n == 0 { fail operational(LOST.clone()) }
+        sent += n
+    }
+    std.sys.Poll.modify_fd(mut poll, fd.borrow(), token, std.sys.Interest.of(.Readable)) catch { _ => fail operational(LOST.clone()) }
+    let buf = std.bytes.Bytes.new()
+    let watch = r.name == "watch"
+    let lost = if watch { WATCH_LOST } else { LOST }
+    loop {
+        ready(mut poll, deadline) catch { _ => fail operational(lost.clone()) }
+        let old = buf.len()
+        let n = std.sys.Net.recv_upto(fd, mut buf, 65536) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            _ => fail operational(lost.clone())
+        }
+        if n == 0 { fail operational(lost.clone()) }
+        let start: u64 = 0
+        for i in old..buf.len() {
+            if buf.byte(i) != '\n' { continue }
+            let line = buf.view_of()[start..i+1]
+            let (ok, event) = frame(line, watch) catch { std.json.Bad { .. } => fail operational(lost.clone()), _ => ? }
+            if ping { return if ok { 0 } else { 1 } }
+            std.sys.Stdio.write_out(line) catch { _ => fail operational("cannot write output") }
+            if !ok { return 1 }
+            if !watch || event == "end" { return 0 }
+            if event == "ready" { deadline = 0 }
+            start = i + 1
+        }
+        if start > 0 { buf.consume(start) }
+        if buf.len() > 64 * 1024 * 1024 { fail operational(lost.clone()) }
+    }
+}
+
+test "wire names and JSON types" {
+    let r = parse(["send", "-123", "--text", "a\n\"b", "--reply-to", "09", "--silent", "--timeout=1.5s"])?
+    let json = wire(r)
+    let c = std.json.Cursor.new(json)
+    assert c.field("Op")?.as_str()? == "v3/message send"
+    assert c.field("Target")?.as_str()? == "-123"
+    assert c.field("Text")?.as_str()? == "a\n\"b"
+    assert c.field("ReplyTo")?.as_i64()? == 9
+    assert c.field("Silent")?.as_bool()?
+    assert c.field("Timeout")?.as_i64()? == 1500000000
+    assert field_name("story-id") == "StoryID"
+}
+
+test "a partial or concatenated response is never accepted as success" {
+    for line in ["{\"ok\":true,", "{\"ok\":true}{}", "{\"ok\":false,\"error\":\"unknown command\"}"] {
+        let parsed: Option<(bool, str)> = try frame(line, false)
+        assert parsed.is_none()
+    }
+}
+
+test "all numeric and boolean fields use canonical JSON values" {
+    let r = parse(["poll", "vote", "-123", "--message", "012", "--poll-choice", "2,3", "--poll-choice", "08", "--debug=false"])?
+    let json = wire(r)
+    let c = std.json.Cursor.new(json)
+    assert c.field("Message")?.as_i64()? == 12
+    assert !c.field("Debug")?.as_bool()?
+    assert c.field("PollChoices")?.index(2)?.as_i64()? == 8
+}
