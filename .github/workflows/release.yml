@@ -80,7 +80,7 @@ jobs:
         include:
           - target: darwin/arm64
             name: darwin_arm64
-            runner: macos-15
+            runner: macos-latest
           - target: linux/amd64
             name: linux_amd64
             runner: ubuntu-latest
