@@ -30,7 +30,7 @@ on each runner's native binary. Ordinary source builds still report `dev`.
 2. Review the planned version and include `.github/releases/vX.Y.Z.md`
    in a PR. Describe user-visible changes and any upgrade steps as Markdown
    bullets starting with `- `. Publication requires at least one such bullet.
-   See the [v1.1.1 example](https://github.com/zeromask1337/clit/blob/master/.github/releases/v1.1.1.md).
+   See the [v1.1.1 example](https://github.com/zeromask-labs/clit/blob/master/.github/releases/v1.1.1.md).
 3. After the notes land, run **Release** on `master` with the same bump
    and **dry_run** unchecked. This retests and rebuilds the selected commit.
    Pushes and tags never publish a release.

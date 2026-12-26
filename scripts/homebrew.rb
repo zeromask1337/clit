@@ -81,7 +81,7 @@ class Tap
     pr = api("pulls?state=open&head=zeromask1337:#{branch}&base=master").first
     pr ||= api("pulls", "POST", title: title, head: branch, base: "master",
                body: "Verified all three archives against the signed checksums for " \
-                     "https://github.com/zeromask1337/clit/releases/tag/#{tag}.")
+                     "https://github.com/zeromask-labs/clit/releases/tag/#{tag}.")
     pr.fetch("html_url")
   end
 end
