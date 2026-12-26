@@ -2,7 +2,7 @@
 # Install a released clit binary for macOS or Linux.
 set -eu
 
-repo="zeromask1337/clit"
+repo="zeromask-labs/clit"
 action=install
 version="${CLIT_VERSION:-}"
 install_dir="${CLIT_INSTALL_DIR:-$HOME/.local/bin}"

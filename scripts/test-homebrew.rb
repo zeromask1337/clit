@@ -25,7 +25,7 @@ class HomebrewTest < Minitest::Test
       assert_equal 3, formula.scan(/^ +url /).size
       entries.each do |entry|
         digest, name = entry.split
-        url = "https://github.com/zeromask1337/clit/releases/download/v1.1.0/#{name}"
+        url = "https://github.com/zeromask-labs/clit/releases/download/v1.1.0/#{name}"
         assert_includes formula, "url \"#{url}\"\n      sha256 \"#{digest}\""
       end
       assert_includes formula, 'bin.install "clit"'

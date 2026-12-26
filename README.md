@@ -13,12 +13,12 @@ brew install zeromask1337/tap/clit
 Or install the latest release for macOS (Apple Silicon) or Linux (arm64 or amd64):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zeromask-labs/clit/master/install.sh | sh
 ```
 
 Pin a release with `sh -s -- --version 1.1.0`. The installer verifies the archive against `SHA256SUMS` and replaces `clit` in `~/.local/bin` by default (set `CLIT_INSTALL_DIR` for another directory). Except for unsigned releases 1.0.0 and 1.0.1, the installer requires `openssl` to verify the [signed checksum manifest](docs/release-signing.md).
 
-The installer also copies `skills/clit/` and `docs/` to `${XDG_DATA_HOME:-$HOME/.local/share}/clit/`. Changing the binary directory leaves these paths alone. Or download an archive from [GitHub Releases](https://github.com/zeromask1337/clit/releases).
+The installer also copies `skills/clit/` and `docs/` to `${XDG_DATA_HOME:-$HOME/.local/share}/clit/`. Changing the binary directory leaves these paths alone. Or download an archive from [GitHub Releases](https://github.com/zeromask-labs/clit/releases).
 
 For Homebrew, look under `$(brew --prefix zeromask1337/tap/clit)/share/clit/` for `skills/clit/` and `docs/`. The [tap formula](https://github.com/zeromask1337/homebrew-tap/blob/HEAD/Formula/clit.rb) updates after a separate PR merges. The 1.0.1 formula installs only the binary. If your skill is missing, see [Quick setup](#quick-setup).
 
@@ -31,7 +31,7 @@ For Homebrew installs, use `brew upgrade clit` or `brew uninstall clit`. The scr
 For script installs, stop each profile’s daemon with `clit --profile NAME daemon stop`, then rerun the install command. The script checks the staged executable’s `--version` before atomically replacing the binary. It skips a working copy of the requested version when the skill files and docs directory are present. Pass `--reinstall` to repeat the installation.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/zeromask-labs/clit/master/install.sh | sh -s -- --uninstall
 ```
 
 For a custom directory, append `--install-dir "$HOME/bin"` with the original directory or set `CLIT_INSTALL_DIR` on the shell running the script. Uninstall removes only the matching executable and its adjacent `.clit-install.sha256` receipt. It leaves `~/.clit`, sessions, data files and the directory itself intact.
@@ -45,19 +45,19 @@ The script refuses symlinks, missing or mismatched receipts, and unmarked binari
 Copy this prompt into your agent. Keep a private terminal open for sign-in.
 
 ```text
-Set up zeromask1337/clit for my Telegram account using a released binary.
+Set up zeromask-labs/clit for my Telegram account using a released binary.
 Do not build from source. Try Homebrew first:
 brew install zeromask1337/tap/clit
 
 If Homebrew is unavailable or installation fails, run:
-curl -fsSL https://raw.githubusercontent.com/zeromask1337/clit/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zeromask-labs/clit/master/install.sh | sh
 Apply the printed PATH instruction if needed. Check command -v clit,
 clit --version and clit --help before continuing.
 
 Find skills/clit/SKILL.md under $(brew --prefix zeromask1337/tap/clit)/share/clit
 for Homebrew or ${XDG_DATA_HOME:-$HOME/.local/share}/clit for the installer.
 If missing, fetch SKILL.md and agents/openai.yaml from
-https://raw.githubusercontent.com/zeromask1337/clit/v<version>/skills/clit/
+https://raw.githubusercontent.com/zeromask-labs/clit/v<version>/skills/clit/
 using the installed version. Preserve the directory structure. Load the skill
 directly or copy the clit skill folder into your user skills directory
 without overwriting local edits. Tell me where it is.

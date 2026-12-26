@@ -36,12 +36,12 @@ permissions:
 
 jobs:
   checks:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'zeromask1337/clit' && github.ref == 'refs/heads/master'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'zeromask-labs/clit' && github.ref == 'refs/heads/master'
     uses: ./.github/workflows/ci.yml
 
   plan:
-    if: github.event_name == 'pull_request' || (github.repository == 'zeromask1337/clit' && github.ref == 'refs/heads/master')
-    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' || (github.repository == 'zeromask-labs/clit' && github.ref == 'refs/heads/master')
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       version: ${{ steps.plan.outputs.version }}
     steps:
@@ -80,13 +80,13 @@ jobs:
         include:
           - target: darwin/arm64
             name: darwin_arm64
-            runner: macos-latest
+            runner: blacksmith-6vcpu-macos-latest
           - target: linux/amd64
             name: linux_amd64
-            runner: ubuntu-latest
+            runner: blacksmith-2vcpu-ubuntu-2604
           - target: linux/arm64
             name: linux_arm64
-            runner: ubuntu-24.04-arm
+            runner: blacksmith-2vcpu-ubuntu-2404-arm
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,7 +110,7 @@ jobs:
 
   build:
     needs: [plan, build-target]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       version: ${{ needs.plan.outputs.version }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
@@ -141,8 +141,8 @@ jobs:
     needs: [checks, build]
     if: >-
       github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'false' &&
-      github.repository == 'zeromask1337/clit' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
+      github.repository == 'zeromask-labs/clit' && github.ref == 'refs/heads/master'
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     environment: release
     permissions:
       contents: write
